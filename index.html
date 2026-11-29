@@ -1097,6 +1097,7 @@ html.qt-preview-open,html.qt-preview-open body{overflow:hidden}
   .modal::before{display:none}
   .modal-foot{flex-direction:row;padding:16px 26px 22px}
   .modal-foot-2,.modal-foot{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .modal-foot.modal-foot-3{grid-template-columns:1fr 1fr 1fr}
   .row2{grid-template-columns:1fr 1fr}
   .page-title{font-size:30px}
   .eyebrow{font-size:28px;color:#c4c7cc;font-weight:500}
@@ -2103,6 +2104,10 @@ function canEditStockQty(u){
     if(folded==='admin'||folded==='kho'||folded==='ke toan'||folded==='ketoan') return true;
   }
   return false;
+}
+/** Lập và xóa phiếu nhập / xuất: chỉ Kho, Admin, Kế toán. */
+function canPostWarehouse(u){
+  return canEditStockQty(u);
 }
 function canManageDevices(){
   if(!ME) return false;
@@ -3582,7 +3587,7 @@ let userSelected=new Set();
 
 /* ---- Persist danh mục thiết bị & dữ liệu nghiệp vụ ---- */
 const DB_STORE_KEY='qts_erp_db_v1';
-const DB_PERSIST_KEYS=['panels','inverters','batteries','cabinets','lights','pumps','accessories','mounts','cables','services','stock','trans','quotes','customers','crm','attendance','workPlans','assets','contracts','suppliers','users','settings','seq','deletedProductCodes','deletedUserIds','deletedUserEmails','deletedCrmIds','deletedQuoteCodes','deletedSupplierIds'];
+const DB_PERSIST_KEYS=['panels','inverters','batteries','cabinets','lights','pumps','accessories','mounts','cables','services','stock','trans','quotes','customers','crm','attendance','workPlans','assets','contracts','suppliers','users','settings','seq','deletedProductCodes','deletedUserIds','deletedUserEmails','deletedCrmIds','deletedQuoteCodes','deletedSupplierIds','deletedTransIds'];
 function slimCrmFileMeta(files, dropThumb){
   return (Array.isArray(files)?files:[]).filter(f=>f&&f.id).map(f=>({
     id:f.id, name:f.name||'', mime:f.mime||'', size:Number(f.size)||0, kind:f.kind||'',
@@ -3709,6 +3714,7 @@ try{ if(typeof crmApplyRegionsToDB==='function') crmApplyRegionsToDB(); }catch(e
 if(!Array.isArray(DB.deletedCrmIds)) DB.deletedCrmIds=[];
 if(!Array.isArray(DB.deletedQuoteCodes)) DB.deletedQuoteCodes=[];
 if(!Array.isArray(DB.deletedSupplierIds)) DB.deletedSupplierIds=[];
+if(!Array.isArray(DB.deletedTransIds)) DB.deletedTransIds=[];
 if(!Array.isArray(DB.deletedUserIds)) DB.deletedUserIds=[];
 if(!Array.isArray(DB.deletedUserEmails)) DB.deletedUserEmails=[];
 if(!DB.workPlans||typeof DB.workPlans!=='object'||Array.isArray(DB.workPlans)) DB.workPlans={};
@@ -4051,7 +4057,14 @@ function applyDBPayload(data){
       DB.workPlans=wpMergePlans(DB.workPlans, data.workPlans);
       return;
     }
-    if(k==='stock'||k==='trans'||k==='customers'){
+    if(k==='trans'){
+      const gone=new Set([...(DB.deletedTransIds||[]), ...(data.deletedTransIds||[])].map(Number).filter(n=>n));
+      const local=(Array.isArray(DB.trans)?DB.trans:[]).filter(t=>t&&!gone.has(Number(t.id)));
+      const incoming=(Array.isArray(data.trans)?data.trans:[]).filter(t=>t&&!gone.has(Number(t.id)));
+      DB.trans=keepRowsMissingFromCloud(incoming, local, row=>row&&row.id!=null?String(row.id):'').rows;
+      return;
+    }
+    if(k==='stock'||k==='customers'){
       const keyFn=row=>row&&row.id!=null?String(row.id):'';
       const local=Array.isArray(DB[k])?DB[k]:[];
       const incoming=Array.isArray(data[k])?data[k]:[];
@@ -4270,6 +4283,12 @@ function sbBundleToPayload(bundle){
       data.deletedQuoteCodes=[...set];
       delete raw._deletedQuoteCodes;
     }
+    if(Array.isArray(raw._deletedTransIds)){
+      const idSet=new Set((Array.isArray(DB.deletedTransIds)?DB.deletedTransIds:[]).map(Number).filter(n=>n));
+      raw._deletedTransIds.forEach(id=>{ const n=Number(id); if(n) idSet.add(n); });
+      data.deletedTransIds=[...idSet];
+      delete raw._deletedTransIds;
+    }
     if(Array.isArray(raw._deletedProductCodes)){
       const local=Array.isArray(DB.deletedProductCodes)?DB.deletedProductCodes:[];
       const set=new Set();
@@ -4309,6 +4328,8 @@ function sbBundleToPayload(bundle){
   if(bundle.seq){
     data.seq={q:Number(bundle.seq.q)||0,t:Number(bundle.seq.t)||0,u:Number(bundle.seq.u)||0,p:Number(bundle.seq.p)||0};
   }
+  const tGone=new Set([...(DB.deletedTransIds||[]), ...(data.deletedTransIds||[])].map(Number).filter(n=>n));
+  if(tGone.size&&Array.isArray(data.trans)) data.trans=data.trans.filter(t=>t&&!tGone.has(Number(t.id)));
   return data;
 }
 async function sbClearTable(table,idCol){
@@ -4548,7 +4569,8 @@ function mergeUnsyncedLocal(snap, prevBase){
   add(DB.customers,'customers',c=>c&&c.id!=null?String(c.id):'',snap.customers);
   add(DB.suppliers,'suppliers',s=>s&&s.id!=null?String(s.id):'',(snap.suppliers||[]).filter(s=>s&&!sGone.has(Number(s.id))));
   add(DB.stock,'stock',s=>s&&s.id!=null?String(s.id):'',snap.stock);
-  add(DB.trans,'trans',t=>t&&t.id!=null?String(t.id):'',snap.trans);
+  const tGone=new Set((DB.deletedTransIds||[]).map(Number).filter(n=>n));
+  add(DB.trans,'trans',t=>t&&t.id!=null?String(t.id):'',(snap.trans||[]).filter(t=>t&&!tGone.has(Number(t.id))));
   add(DB.users,'users',u=>u&&u.id!=null?String(u.id):'',(snap.users||[]).filter(u=>typeof isTombstonedUser!=='function'||!isTombstonedUser(u)));
   add(DB.crm,'crm',r=>r&&r.id!=null?String(r.id):'',(snap.crm||[]).filter(r=>r&&!cGone.has(Number(r.id))));
   SB_PRODUCT_KEYS.forEach(k=>{
@@ -4808,6 +4830,7 @@ async function pushDBToSupabase(){
     const crmGone=[...new Set((DB.deletedCrmIds||[]).map(Number).filter(Boolean))];
     const supTombs=[...new Set((DB.deletedSupplierIds||[]).map(Number).filter(n=>n))];
     const quoteTombs=[...new Set((DB.deletedQuoteCodes||[]).map(c=>String(c||'').trim()).filter(Boolean))];
+    const transTombs=[...new Set((DB.deletedTransIds||[]).map(Number).filter(n=>n))];
     // Các bảng độc lập ghi song song để một lần lưu không phải chờ lần lượt từng bảng.
     await Promise.all([
       (async()=>{
@@ -4865,7 +4888,14 @@ async function pushDBToSupabase(){
         }
       })(),
       sbUpsertThenPrune('stock_items',stockRows,'id',{noPrune:true}),
-      sbUpsertThenPrune('stock_transactions',transRows,'id',{noPrune:true}),
+      (async()=>{
+        await sbUpsertThenPrune('stock_transactions',transRows,'id',{noPrune:true});
+        for(let ti=0;ti<transTombs.length;ti+=80){
+          const part=transTombs.slice(ti,ti+80);
+          const {error:tDelErr}=await sb.from('stock_transactions').delete().in('id',part);
+          if(tDelErr) throw tDelErr;
+        }
+      })(),
       (async()=>{
         await sbDeleteCollapsedSeedUsers();
         await sbUpsertThenPrune('app_users',userRows,'id',{noPrune:true});
@@ -4878,7 +4908,7 @@ async function pushDBToSupabase(){
     const assetsChanged=!!(_syncBase&&_syncBase.assets!==syncHash(assetSheetPayload()));
     const attChanged=!!(_syncBase&&_syncBase.attendance!==syncHash(attFingerprint(DB.attendance)));
     // Chỉ ghi settings khi phần đó đổi. Không nén lại toàn bộ ảnh chấm công mỗi lần lưu đơn.
-    if(settingsChanged||wpPlansChanged||assetsChanged||attChanged||quoteTombs.length||crmRows.length){
+    if(settingsChanged||wpPlansChanged||assetsChanged||attChanged||quoteTombs.length||transTombs.length||crmRows.length){
     let attPayload=[];
     let remoteMain=null;
     try{
@@ -4934,6 +4964,7 @@ async function pushDBToSupabase(){
           return slim;
         })(),
         _deletedQuoteCodes:quoteTombs,
+        _deletedTransIds:transTombs,
         _deletedProductCodes:Array.isArray(DB.deletedProductCodes)?DB.deletedProductCodes:[],
         _deletedUserIds:Array.isArray(DB.deletedUserIds)?DB.deletedUserIds:[],
         _deletedUserEmails:Array.isArray(DB.deletedUserEmails)?DB.deletedUserEmails:[],
@@ -4958,6 +4989,7 @@ async function pushDBToSupabase(){
     crmGone.forEach(id=>forget.push(['crm', id]));
     supTombs.forEach(id=>forget.push(['suppliers', id]));
     quoteTombs.forEach(code=>forget.push(['quotes', code]));
+    transTombs.forEach(id=>forget.push(['trans', id]));
     notePushedSync({
       products:productSent,
       customers:customerSent,
@@ -12569,13 +12601,28 @@ let modalOk=null;
 function openModal(title,body,okText,onOk,opt){
   opt=opt||{};
   $('#modal').style.maxWidth=(opt.w||520)+'px';
+  const extra=opt.extra;
   $('#modal').innerHTML=`<div class="modal-head"><h3>${esc(title)}</h3><button id="mX">${I.x}</button></div>
     <div class="modal-body">${body}</div>
-    <div class="modal-foot"><button class="btn btn-ghost" id="mCancel">${esc(opt.cancel||'Hủy')}</button>
+    <div class="modal-foot${extra?' modal-foot-3':''}"><button class="btn btn-ghost" id="mCancel">${esc(opt.cancel||'Hủy')}</button>
+    ${extra?`<button type="button" class="btn ${extra.className||'btn-ghost'}" id="mExtra">${esc(extra.text||'')}</button>`:''}
     <button class="btn ${opt.okClass||'btn-primary'}" id="mOk">${okText}</button></div>`;
   $('#overlay').classList.add('show');
   modalOk=onOk;
   $('#mX').onclick=$('#mCancel').onclick=closeModal;
+  if(extra){
+    const ex=$('#mExtra');
+    if(ex) ex.onclick=async ()=>{
+      try{
+        const r=extra.onClick&&extra.onClick();
+        const ok=r&&typeof r.then==='function'?await r:r;
+        if(ok!==false) closeModal();
+      }catch(err){
+        console.warn('modalExtra',err);
+        toast('Không thực hiện được: '+(err&&err.message?err.message:err),'bad');
+      }
+    };
+  }
   $('#mOk').onclick=async ()=>{
     try{
       const r=onOk&&onOk();
@@ -13627,6 +13674,7 @@ function mapExcelRow(obj){
   };
 }
 async function importTransFromExcelFile(file){
+  if(!canPostWarehouse()){ toast('Chỉ Kho, Admin hoặc Kế toán được nhập phiếu kho','bad'); return; }
   if(!file) return;
   if(!(await ensureXlsxLib())){ toast('Không tải được thư viện Excel — kiểm tra mạng rồi thử lại','bad'); return; }
   try{
@@ -13803,18 +13851,9 @@ function pageTrans(){
   const addLabel=kind==='in'?'Tạo phiếu nhập':'Tạo phiếu xuất';
   const partyHead='Nhà CC';
   const outBh=kind==='out';
+  const canPost=canPostWarehouse();
   const emptyMsg=kind==='in'?'Chưa có phiếu nhập nào khớp bộ lọc.':'Chưa có phiếu xuất nào khớp bộ lọc.';
-  const cusCard=kind!=='out'?'':(outSlipCus.show?`<div class="card card-pad qt-cus-card">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">
-      <div class="card-title" style="margin:0">Thông tin khách hàng</div>
-      <button type="button" class="qt-rm-disc" id="xkRmCus" style="height:32px;background:var(--surface-2);color:var(--ink-2)">Bỏ mục này</button>
-    </div>
-    <div class="qt-cus-grid">
-      <div class="field"><input class="inp" id="xkCusName" placeholder="Họ và tên" value="${esc(outSlipCus.name||'')}"></div>
-      <div class="field"><input class="inp" id="xkCusPhone" placeholder="SĐT" value="${esc(outSlipCus.phone||'')}"></div>
-      <div class="field qt-cus-span"><input class="inp" id="xkCusAddr" placeholder="Địa chỉ" value="${esc(outSlipCus.addr||'')}"></div>
-    </div>
-  </div>`:`<button type="button" class="qt-add-disc" id="xkAddCus">+ Thêm thông tin khách hàng</button>`);
+  const cusCard='';
   const inTabs=kind==='in'?`<div class="stk-tabs" role="tablist" data-in-tabs="1">
     <button type="button" class="stk-tab ${wh==='hcm'?'active':''}" data-in-wh="hcm" role="tab" aria-selected="${wh==='hcm'}">Kho HCM</button>
     <button type="button" class="stk-tab ${wh==='bd'?'active':''}" data-in-wh="bd" role="tab" aria-selected="${wh==='bd'}">Kho Bình Định</button>
@@ -13822,9 +13861,9 @@ function pageTrans(){
   return `<div class="page-head"><div class="page-title">${title}</div>
     <div class="head-actions">
       <button class="btn btn-ghost" id="trTpl" type="button">⬇ Mẫu Excel</button>
-      <button class="btn btn-ghost" id="trImport" type="button">⬆ Tải Excel</button>
+      ${canPost?`<button class="btn btn-ghost" id="trImport" type="button">⬆ Tải Excel</button>
       <input type="file" id="trFile" accept=".xlsx,.xls,.csv" hidden>
-      <button class="btn btn-primary" id="trAdd">${I.plus} ${addLabel}</button>
+      <button class="btn btn-primary" id="trAdd">${I.plus} ${addLabel}</button>`:''}
     </div></div>
   ${inTabs}
   ${cusCard}
@@ -13838,13 +13877,13 @@ function pageTrans(){
     <colgroup><col class="in-c-date"><col class="in-c-name"><col class="in-c-series"><col class="in-c-unit"><col class="in-c-qty"><col class="in-c-party">${outBh?'<col class="in-c-bh">':''}<col class="in-c-cocq"></colgroup>
     <thead><tr><th>Ngày tháng năm</th><th>Sản phẩm</th><th>${outBh?'Số series':'Số Series'}</th><th class="in-tight in-mid">Đơn vị</th><th class="num in-tight in-mid">Số lượng</th><th class="in-tight in-mid">${partyHead}</th>${outBh?'<th class="in-tight in-mid">Bảo hành</th>':''}<th class="in-mid">COCQ</th></tr></thead>
     <tbody>${rows.length?rows.map(t=>`<tr>
-      <td class="mono">${esc(inboundDateText(t.date))}${outBh?`<div style="margin-top:6px"><button type="button" class="cocq-btn" data-xk-pdf="${esc(String(t.id))}">Phiếu PDF</button></div>`:''}</td>
+      <td class="mono">${esc(inboundDateText(t.date))}${outBh?`<div style="margin-top:6px"><button type="button" class="cocq-btn" data-xk-pdf="${esc(String(t.id))}">Phiếu PDF</button></div>`:''}${canPost?`<div style="margin-top:6px"><button type="button" class="cocq-btn" data-tr-del="${esc(String(t.id))}">Xóa</button></div>`:''}</td>
       <td class="in-name"><div>${esc(strip(t.name))}</div><div style="color:var(--muted);font-size:12.5px">${CAT[t.cat]||''}</div></td>
       <td class="mono in-series">${t.series?esc(t.series):'<span style="color:var(--muted)">—</span>'}</td>
       <td class="in-tight in-mid">${esc(inboundUnitText(t))}</td>
       <td class="num mono in-tight in-mid" style="font-weight:700">${t.qty}</td>
       <td class="in-tight in-mid"><div>${esc(t.party)}</div>${t.partyPhone?`<div class="mono" style="color:var(--muted);font-size:12.5px">${esc(t.partyPhone)}</div>`:''}${t.partyAddr?`<div style="color:var(--muted);font-size:12.5px">${esc(t.partyAddr)}</div>`:''}</td>
-      ${outBh?`<td class="in-tight in-mid">${esc(warrantyBlankText(warrantyCatalogYears(t)))}</td>`:''}
+      ${outBh?`<td class="in-tight in-mid">${esc(outboundListBh(t))}</td>`:''}
       ${cocqCellHtml(t)}
     </tr>`).join(''):`<tr><td colspan="${outBh?8:7}" class="empty">${emptyMsg}</td></tr>`}</tbody>
   </table></div></div>`;
@@ -13981,15 +14020,11 @@ function bindTrans(){
   const kindEl=$('#trKind'); if(kindEl) kindEl.onchange=e=>{trF.kind=e.target.value;renderPage();};
   $('#trProd').onchange=e=>{trF.pid=e.target.value;renderPage();};
   $('#trSt').onchange=e=>{trF.st=e.target.value;renderPage();};
-  $('#trAdd').onclick=()=>transModal(null);
-  const xkAdd=$('#xkAddCus');
-  if(xkAdd) xkAdd.onclick=()=>{ outSlipCus.show=true; renderPage(); };
-  const xkRm=$('#xkRmCus');
-  if(xkRm) xkRm.onclick=()=>{ outSlipCus.show=false; renderPage(); };
-  const xkName=$('#xkCusName'), xkPhone=$('#xkCusPhone'), xkAddr=$('#xkCusAddr');
-  if(xkName) xkName.oninput=()=>{ outSlipCus.name=xkName.value; };
-  if(xkPhone) xkPhone.oninput=()=>{ outSlipCus.phone=xkPhone.value; };
-  if(xkAddr) xkAddr.oninput=()=>{ outSlipCus.addr=xkAddr.value; };
+  const trAdd=$('#trAdd');
+  if(trAdd) trAdd.onclick=()=>{
+    if(!canPostWarehouse()){ toast('Chỉ Kho, Admin hoặc Kế toán được lập phiếu kho','bad'); return; }
+    transModal(null);
+  };
   $('#main').querySelectorAll('[data-xk-pdf]').forEach(b=>b.onclick=()=>{
     const t=DB.trans.find(x=>x&&String(x.id)===String(b.dataset.xkPdf));
     if(t) openOutboundSlipPdf(t);
@@ -14025,6 +14060,22 @@ function bindTrans(){
     if(!t.active){toast('Phiếu này đã hủy trước đó');return;}
     if(!confirm('Hủy phiếu này? Tồn kho sẽ được hoàn lại.'))return;
     applyStock(t,-1);t.active=false;toast('Đã hủy phiếu và hoàn tồn kho','ok');saveDB();renderPage();});
+  $('#main').querySelectorAll('[data-tr-del]').forEach(b=>b.onclick=()=>{
+    if(!canPostWarehouse()){ toast('Chỉ Kho, Admin hoặc Kế toán được xóa phiếu kho','bad'); return; }
+    const t=DB.trans.find(x=>x&&String(x.id)===String(b.dataset.trDel));
+    if(!t) return;
+    const label=strip(t.name)||t.code||'dòng này';
+    const undo=t.active!==false;
+    if(!confirm('Xóa '+label+'?'+(undo?' Tồn kho sẽ được hoàn lại.':' Dòng sẽ mất khỏi bảng.'))) return;
+    if(undo) applyStock(t,-1);
+    const id=Number(t.id);
+    if(!Array.isArray(DB.deletedTransIds)) DB.deletedTransIds=[];
+    if(id&&DB.deletedTransIds.indexOf(id)<0) DB.deletedTransIds.push(id);
+    DB.trans=DB.trans.filter(x=>!(x&&Number(x.id)===id));
+    toast('Đã xóa phiếu','ok');
+    saveDB();
+    renderPage();
+  });
   $('#main').querySelectorAll('[data-cocq-up]').forEach(inp=>{
     inp.onchange=async()=>{
       const f=inp.files&&inp.files[0];
@@ -14116,10 +14167,21 @@ function outboundSlipCus(t){
   };
 }
 function outboundWarrantyMonths(t){
+  if(t&&t.bhMonths!=null&&t.bhMonths!==''){
+    const n=Math.max(0, Math.round(Number(t.bhMonths)||0));
+    return n>0?String(n):'';
+  }
   const years=warrantyTermYears(t);
   if(!(years>0)) return '';
   const months=Math.round(years*12);
   return months>0?String(months):'';
+}
+function outboundListBh(t){
+  if(t&&t.bhMonths!=null&&t.bhMonths!==''){
+    const n=Math.max(0, Math.round(Number(t.bhMonths)||0));
+    return n?n+' tháng':'trống';
+  }
+  return warrantyBlankText(warrantyCatalogYears(t));
 }
 function buildOutboundSlipHtml(t){
   const E=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -14241,8 +14303,9 @@ body{font-family:Arial,Helvetica,sans-serif;font-size:8.5pt;color:#111;width:190
 </tr></table>
 </body></html>`;
 }
-async function openOutboundSlipPdf(t){
+async function openOutboundSlipPdf(t, opt){
   if(!t) return;
+  opt=opt||{};
   const html=buildOutboundSlipHtml(t);
   let ov=document.getElementById('pdfOverlay'); if(ov) ov.remove();
   ov=document.createElement('div'); ov.id='pdfOverlay';
@@ -14251,10 +14314,11 @@ async function openOutboundSlipPdf(t){
   bar.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center;flex-shrink:0';
   const mk=(label,bg,col)=>{const b=document.createElement('button');b.type='button';b.textContent=label;
     b.style.cssText=`height:40px;padding:0 18px;border-radius:999px;background:${bg};color:${col};font-weight:700;font-size:13px;border:none;cursor:pointer`;return b;};
+  const bOut=mk('Xuất Kho','#111','#fff');
   const bP=mk('Tải PDF','#d4f85c','#111');
   const bPrint=mk('In','#fff','#111');
   const bX=mk('Đóng','#111','#fff');
-  bar.append(bP,bPrint,bX);
+  bar.append(bOut,bP,bPrint,bX);
   const fr=document.createElement('iframe');
   layoutQtPreviewFrame(fr);
   fr.setAttribute('sandbox','allow-modals allow-same-origin');
@@ -14268,6 +14332,19 @@ async function openOutboundSlipPdf(t){
   };
   writeFrame(fr);
   bX.onclick=()=>dropUiLayer('pdf');
+  bOut.onclick=async()=>{
+    if(bOut.disabled) return;
+    if(typeof opt.onCommit==='function'){
+      bOut.disabled=true;
+      let saved=null;
+      try{ saved=await opt.onCommit(); }
+      catch(e){ bOut.disabled=false; toast('Không xuất được kho','bad'); return; }
+      if(saved===false||saved==null){ bOut.disabled=false; return; }
+      bOut.textContent='Đã xuất kho';
+      return;
+    }
+    toast('Phiếu này đã xuất kho','ok');
+  };
   bPrint.onclick=()=>{
     try{fr.contentWindow.focus();fr.contentWindow.print();}
     catch(e){toast('Không in được — nhấn Ctrl+P','bad');}
@@ -14332,9 +14409,88 @@ async function openOutboundSlipPdf(t){
 }
 function transModalOut(t){
   const edit=!!t;
+  if(t){
+    const c=outboundSlipCus(t);
+    outSlipCus={show:outboundSlipShowsCus(t),name:c.name,phone:c.phone,addr:c.addr};
+  }else{
+    outSlipCus={show:true,name:'',phone:'',addr:''};
+  }
+  let savedRef=edit?t:null;
   const draw=()=>{
     const cat=$('#tCat')?$('#tCat').value:(t&&t.cat?t.cat:'inverter');
+    const bhShown=t&&t.bhMonths!=null&&t.bhMonths!==''?groupAmountInput(Math.max(0, Math.round(Number(t.bhMonths)||0)),{decimal:false}):'';
+    const readDraft=()=>{
+      const pid=+$('#tProd').value;
+      const s=DB.stock.find(x=>x.id===pid);
+      const qty=Math.max(0, Math.round(parseAmountInput($('#tQty').value,{decimal:false})));
+      const series=outboundSeriesText($('#tSeries')&&$('#tSeries').value);
+      const unit=(($('#tUnit')&&$('#tUnit').value)||'').trim();
+      if(!s){toast('Chọn sản phẩm','bad');return null;}
+      if(qty<1){toast('Số lượng phải từ 1 trở lên','bad');return null;}
+      const reserved=savedRef&&savedRef.kind==='out'&&String(savedRef.pid)===String(s.id)?(Number(savedRef.qty)||0):(edit&&t&&t.kind==='out'&&String(t.pid)===String(s.id)?(Number(t.qty)||0):0);
+      const have=(Number(s.qty)||0)+reserved;
+      if(have<qty){toast(`Tồn kho chỉ còn ${s.qty||0} – không đủ để xuất`,'bad');return null;}
+      const cus=readOutSlipCus();
+      const cusName=String(cus.name||'').trim();
+      const phone=String(cus.phone||'').trim();
+      const addr=String(cus.addr||'').trim();
+      const show=!!(cusName||phone||addr);
+      const bhRaw=(($('#tBh')&&$('#tBh').value)||'').trim();
+      const bhMonths=bhRaw===''?null:Math.max(0, Math.round(parseAmountInput(bhRaw,{decimal:false})));
+      const pr=edit&&t&&t.price!=null?t.price:0;
+      const now=new Date();
+      const base=savedRef||t||{};
+      const obj={
+        id:base.id!=null?base.id:null,
+        date:base.date||now.toISOString().slice(0,16),
+        active:base.active!==false,
+        code:base.code||'',
+        kind:'out',
+        cat:s.cat,
+        pid:s.id,
+        name:s.name,
+        qty,series,unit,
+        cocq:base.cocq||'',
+        bhMonths,
+        price:pr,
+        party:cusName||'Khách lẻ',
+        partyPhone:phone,
+        partyAddr:addr,
+        showCus:show,
+        ref:base.ref||'',
+        note:($('#tNote')&&$('#tNote').value)||'',
+        maker:(ME&&ME.name)||base.maker||''
+      };
+      return {obj,s,qty};
+    };
+    const persistDraft=(draft)=>{
+      if(!draft) return null;
+      const obj=draft.obj;
+      const now=new Date(), p2=n=>String(n).padStart(2,'0');
+      if(savedRef&&DB.trans.indexOf(savedRef)>=0){
+        if(savedRef.active!==false) applyStock(savedRef,-1);
+        Object.assign(savedRef, obj, {id:savedRef.id, code:savedRef.code||obj.code, date:savedRef.date||obj.date});
+        applyStock(savedRef,1);
+        toast('Đã xuất kho '+draft.qty+' '+strip(draft.s.name),'ok');
+        saveDB(); renderPage();
+        return savedRef;
+      }
+      obj.id=++DB.seq.t;
+      if(!obj.date) obj.date=now.toISOString().slice(0,16);
+      obj.active=true;
+      obj.code='XK-'+`${now.getFullYear()}${p2(now.getMonth()+1)}${p2(now.getDate())}-`+String(DB.seq.t).padStart(3,'0');
+      DB.trans.unshift(obj);
+      savedRef=obj;
+      applyStock(obj,1);
+      toast('Đã xuất kho '+draft.qty+' '+strip(draft.s.name),'ok');
+      saveDB(); renderPage();
+      return obj;
+    };
     openModal('Tạo phiếu xuất kho',`
+      <div class="card-title" style="margin:0 0 10px">Thông tin khách hàng</div>
+      <div class="field"><input class="inp" id="xkCusName" placeholder="Họ và tên" value="${esc(outSlipCus.name||'')}"></div>
+      <div class="field"><input class="inp" id="xkCusPhone" placeholder="SĐT" value="${esc(outSlipCus.phone||'')}"></div>
+      <div class="field"><input class="inp" id="xkCusAddr" placeholder="Địa chỉ" value="${esc(outSlipCus.addr||'')}"></div>
       <div class="field"><label>Loại sản phẩm</label><select class="sel" style="width:100%" id="tCat">
         <option value="" ${cat===''?'selected':''}>Tất cả</option>
         ${Object.keys(CAT).filter(k=>k!=='service').map(k=>`<option value="${k}" ${cat===k?'selected':''}>${CAT[k]}</option>`).join('')}</select></div>
@@ -14343,50 +14499,41 @@ function transModalOut(t){
       <div class="field"><label>Số Series</label><input class="inp" id="tSeries" placeholder="Số series, cách nhau bằng dấu phẩy" value="${esc(t&&t.series||'')}"></div>
       <div class="field"><label>Đơn vị</label><input class="inp" id="tUnit" placeholder="Tấm, Bộ..." value="${esc(t&&t.unit||'')}"></div>
       <div class="field"><label>Số lượng</label><input class="inp mono" id="tQty" type="text" inputmode="numeric" autocomplete="off" data-amt="int" value="${esc(groupAmountInput(t?t.qty:1,{decimal:false}))}"></div>
-      <div class="field"><label>Khách hàng trên phiếu</label><div id="tCusSum" style="font-size:13px;line-height:1.45;color:var(--ink-2)"></div></div>
+      <div class="field"><label>Bảo Hành (tháng)</label><input class="inp mono" id="tBh" type="text" inputmode="numeric" autocomplete="off" data-amt="int" placeholder="Số tháng" value="${esc(bhShown)}"></div>
       <div class="field"><label>Ghi chú</label><textarea class="inp" id="tNote">${esc(t?t.note:'')}</textarea></div>
       <div class="total-box">Tổng tiền: <span class="t-blue mono" id="tTotal">0 đ</span></div>`,
-      'Xuất kho và xem phiếu',()=>{
-        const pid=+$('#tProd').value;
-        const s=DB.stock.find(x=>x.id===pid);
-        const qty=Math.max(0, Math.round(parseAmountInput($('#tQty').value,{decimal:false})));
-        const pr=edit&&t&&t.price!=null?t.price:0;
-        const series=outboundSeriesText($('#tSeries')&&$('#tSeries').value);
-        const unit=(($('#tUnit')&&$('#tUnit').value)||'').trim();
-        if(!s){toast('Chọn sản phẩm','bad');return false;}
-        if(qty<1){toast('Số lượng phải từ 1 trở lên','bad');return false;}
-        const have=(s.qty||0)+(edit&&t.kind==='out'?t.qty:0);
-        if(have<qty){toast(`Tồn kho chỉ còn ${s.qty||0} – không đủ để xuất`,'bad');return false;}
-        const cus=readOutSlipCus();
-        const show=!!cus.show;
-        const cusName=show?String(cus.name||'').trim():'';
-        if(edit)applyStock(t,-1);
-        const now=new Date(),p2=n=>String(n).padStart(2,'0');
-        const obj=edit?t:{id:++DB.seq.t,date:now.toISOString().slice(0,16),active:true,
-          code:'XK-'+`${now.getFullYear()}${p2(now.getMonth()+1)}${p2(now.getDate())}-`+String(DB.seq.t).padStart(3,'0')};
-        Object.assign(obj,{kind:'out',cat:s.cat,pid:s.id,name:s.name,qty,series,unit,
-          cocq:edit?(t.cocq||''):'',price:pr,party:cusName||'Khách lẻ',
-          partyPhone:show?String(cus.phone||'').trim():'',
-          partyAddr:show?String(cus.addr||'').trim():'',
-          showCus:show,
-          ref:edit?(t.ref||''):'',note:$('#tNote').value,
-          maker:(ME&&ME.name)||obj.maker||''});
-        if(!edit)DB.trans.unshift(obj);
-        applyStock(obj,1);
-        toast('Đã xuất kho '+qty+' '+strip(s.name),'ok');
-        saveDB();renderPage();
-        setTimeout(()=>openOutboundSlipPdf(obj), 40);
-        return true;},
-      {okClass:'btn-primary',cancel:'Đóng'});
-    const sumEl=$('#tCusSum');
-    if(sumEl){
-      const cus=readOutSlipCus();
-      if(!cus.show) sumEl.textContent='Đang tắt trên trang Xuất kho — phiếu để trống họ tên, SĐT và địa chỉ.';
-      else{
-        const bits=[cus.name,cus.phone,cus.addr].map(s=>String(s||'').trim()).filter(Boolean);
-        sumEl.textContent=bits.length?bits.join(' · '):'Đã bật — chưa nhập họ tên, SĐT, địa chỉ.';
-      }
-    }
+      'Xuất Kho',()=>{
+        if(savedRef&&!edit){ toast('Phiếu này đã xuất kho','ok'); return true; }
+        const draft=readDraft();
+        if(!draft) return false;
+        return !!persistDraft(draft);
+      },
+      {okClass:'btn-primary',cancel:'Đóng',extra:{text:'Xem phiếu',className:'btn-ghost',onClick:()=>{
+        const draft=readDraft();
+        if(!draft) return false;
+        const snap=Object.assign({}, draft.obj);
+        openOutboundSlipPdf(snap, {onCommit:()=>{
+          if(savedRef){ toast('Phiếu này đã xuất kho','ok'); return savedRef; }
+          const saved=persistDraft({obj:snap,s:draft.s,qty:draft.qty});
+          return saved||false;
+        }});
+        return false;
+      }}});
+    const stockMonths=s=>{
+      if(!s) return '';
+      const p=catList(s.cat).find(x=>x&&String(x.id)===String(s.id));
+      if(!p||p.bh==null||p.bh==='') return '';
+      const n=Number(p.bh);
+      if(!Number.isFinite(n)||n<=0) return '';
+      return groupAmountInput(Math.round(n*12),{decimal:false});
+    };
+    const applyOutBh=(s, force)=>{
+      const el=$('#tBh');
+      if(!el) return;
+      const months=stockMonths(s);
+      if(!months) return;
+      if(force||!String(el.value||'').trim()) el.value=months;
+    };
     const fill=()=>{
       const c=$('#tCat').value;
       const list=outboundStockChoices(c, edit?t:null);
@@ -14409,6 +14556,7 @@ function transModalOut(t){
         const u=stockDisplayUnit(s);
         const unitEl=$('#tUnit');
         if(u&&unitEl&&!String(unitEl.value||'').trim()) unitEl.value=u;
+        applyOutBh(s, false);
       }
       sum();
     };
@@ -14425,6 +14573,7 @@ function transModalOut(t){
         const u=stockDisplayUnit(s);
         const unitEl=$('#tUnit');
         if(u&&unitEl) unitEl.value=u;
+        applyOutBh(s, true);
       }
       sum();
     };
@@ -14436,6 +14585,7 @@ function transModalOut(t){
   draw();
 }
 function transModal(t){
+  if(!canPostWarehouse()){ toast('Chỉ Kho, Admin hoặc Kế toán được lập phiếu kho','bad'); return; }
   const kind=t?t.kind:transPageKind();
   if(kind==='out'){ transModalOut(t); return; }
   const edit=!!t;
@@ -19488,11 +19638,23 @@ async function buildHdPdfDocument(root){
   console.log('HD PDF text pages', pageCount, 'words', words.length, 'css', Math.round(cssW)+'x'+Math.round(cssH));
   return pdf;
 }
-function contractSeqCode(cusName){
-  const y=new Date().getFullYear();
-  const short=(String(cusName||'').trim().split(/\s+/).slice(-2).join(' ')||'KH').toUpperCase();
-  const n=String(((DB.seq&&DB.seq.hd)||0)+1).padStart(3,'0');
-  return {num:n, year:y, label:`${n}/${y}/HĐCC/QT - ${short}`};
+function contractSeqCode(){
+  let dd='', mm='', yyyy='';
+  try{
+    const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Ho_Chi_Minh',day:'2-digit',month:'2-digit',year:'numeric'}).formatToParts(new Date());
+    parts.forEach(p=>{
+      if(p.type==='day') dd=p.value;
+      else if(p.type==='month') mm=p.value;
+      else if(p.type==='year') yyyy=p.value;
+    });
+  }catch(e){}
+  if(!dd||!mm||!yyyy){
+    const now=new Date();
+    dd=String(now.getDate()).padStart(2,'0');
+    mm=String(now.getMonth()+1).padStart(2,'0');
+    yyyy=String(now.getFullYear());
+  }
+  return {label:`${dd}/${mm}/${yyyy}/HĐCC/QT - KH`};
 }
 function brandKeyNorm(s){ return String(s||'').trim().toLowerCase().replace(/\s+/g,''); }
 function isHinaEssBattery(bat){
@@ -19569,10 +19731,7 @@ function buildHdPdfHtml(){
   const dd=String(now.getDate()).padStart(2,'0');
   const mm=String(now.getMonth()+1).padStart(2,'0');
   const yyyy=now.getFullYear();
-  const seq=contractSeqCode(cus.name);
-  if(!DB.seq) DB.seq={};
-  DB.seq.hd=(DB.seq.hd||0)+1;
-  try{ saveDB(); }catch(e){}
+  const seq=contractSeqCode();
 
   const moneyLine=(amt)=>{
     const a=Math.max(0,Math.round(+amt||0));
