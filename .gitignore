@@ -34,6 +34,10 @@ firebase-debug.log
 firebase-debug.*.log
 supabase/.temp/
 
+# Original manufacturer photos used only while cropping catalog images.
+# Served thumbnails live in assets/products. Kept out of deploys for size.
+assets/product-src/
+
 # Local backups / agent temp junk
 *.bak
 *.bak*
