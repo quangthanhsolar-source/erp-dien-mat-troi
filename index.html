@@ -305,7 +305,7 @@ table{width:100%;border-collapse:collapse;min-width:340px}
   line-height:1;white-space:nowrap;cursor:pointer;
 }
 .party-add{display:flex;gap:8px;align-items:center}
-.party-add .sel{flex:1 1 auto;min-width:0}
+.party-add .sel,.party-add .inp{flex:1 1 auto;min-width:0}
 .party-add .btn{flex:none;height:var(--tap);padding:0 16px}
 .in-tbl .in-c-bh{width:84px}
 .wh-tbl{width:100%;min-width:1040px;table-layout:fixed}
@@ -14442,33 +14442,40 @@ function transModal(t){
   const draw=()=>{
     const cat=$('#tCat')?$('#tCat').value:(t?t.cat:'inverter');
     const newPrefill=t&&!catList(t.cat).some(x=>x&&String(x.id)===String(t.pid))?String(t.name||''):'';
+    const startNew=!!newPrefill;
+    const bhShown=t&&t.bhMonths!=null&&t.bhMonths!==''?groupAmountInput(Math.max(0, Math.round(Number(t.bhMonths)||0)),{decimal:false}):'';
     const partyOpts=inboundSupplierOptions(t&&t.party).map(n=>`<option value="${esc(n)}" ${String(t&&t.party||'').trim().toLowerCase()===n.toLowerCase()?'selected':''}>${esc(n)}</option>`).join('');
     openModal(kind==='in'?'Tạo phiếu nhập kho':'Tạo phiếu xuất kho',`
       <div class="field"><label>Loại sản phẩm</label><select class="sel" style="width:100%" id="tCat">
         ${Object.keys(CAT).filter(k=>k!=='service').map(k=>`<option value="${k}" ${cat===k?'selected':''}>${CAT[k]}</option>`).join('')}</select></div>
-      <div class="field"><label>Sản phẩm</label><select class="sel" style="width:100%" id="tProd"></select></div>
-      <div class="field"><label>Thêm sản phẩm mới</label><input class="inp" id="tNewProd" placeholder="Tên sản phẩm chưa có trong danh mục" value="${esc(newPrefill)}"></div>
+      <div class="field" id="tProdField" ${startNew?'hidden':''}><label>Sản phẩm</label>
+        <div class="party-add"><select class="sel" id="tProd"></select>
+          <button type="button" class="btn btn-ghost" id="tNewProdBtn">Thêm</button></div></div>
+      <div class="field" id="tNewProdField" ${startNew?'':'hidden'}><label>Thêm sản phẩm mới</label>
+        <div class="party-add"><input class="inp" id="tNewProd" placeholder="Tên sản phẩm chưa có trong danh mục" value="${esc(newPrefill)}">
+          <button type="button" class="btn btn-ghost" id="tNewProdCancel">Bỏ</button></div></div>
       <div class="field"><label>Số Series</label><input class="inp" id="tSeries" placeholder="Số series của lô hàng" value="${esc(t&&t.series||'')}"></div>
       <div class="field"><label>Đơn vị</label><input class="inp" id="tUnit" placeholder="Tấm, Bộ..." value="${esc(t&&t.unit||'')}"></div>
+      <div class="field"><label>Bảo Hành (tháng)</label><input class="inp mono" id="tBh" type="text" inputmode="numeric" autocomplete="off" data-amt="int" placeholder="Số tháng" value="${esc(bhShown)}"></div>
       <div class="field"><label>File COCQ</label>
         <div class="cocq-form">
           <div class="cocq-name" id="tCocqName">${esc((t&&t.cocqFile&&t.cocqFile.name)||'Chưa có file')}</div>
           <label class="cocq-btn">Tải lên<input type="file" id="tCocqFile" class="cocq-file" accept="${COCQ_ACCEPT}" aria-label="Tải file COCQ"></label>
           <button type="button" class="cocq-btn" id="tCocqClear" ${(t&&t.cocqFile)?'':'hidden'}>Xóa</button>
         </div></div>
-      <div class="row2"><div class="field"><label>Số lượng</label><input class="inp mono" id="tQty" type="text" inputmode="numeric" autocomplete="off" data-amt="int" value="${esc(groupAmountInput(t?t.qty:1,{decimal:false}))}"></div>
-        <div class="field"><label>Đơn giá</label><input class="inp mono" id="tPrice" type="text" inputmode="numeric" autocomplete="off" data-amt="int" value="${esc(groupAmountInput(t?t.price:0,{decimal:false}))}"></div></div>
+      <div class="field"><label>Số lượng</label><input class="inp mono" id="tQty" type="text" inputmode="numeric" autocomplete="off" data-amt="int" value="${esc(groupAmountInput(t?t.qty:1,{decimal:false}))}"></div>
       <div class="field"><label>Nhà cung cấp</label>
         <div class="party-add"><select class="sel" id="tParty">${partyOpts}</select>
-          <button type="button" class="btn btn-ghost" id="tPartyAdd">Thêm</button></div></div>
-      <div class="field"><label>Ghi chú</label><textarea class="inp" id="tNote">${esc(t?t.note:'')}</textarea></div>`,
+          <button type="button" class="btn btn-ghost" id="tPartyAdd">Thêm</button></div></div>`,
       kind==='in'?'Xác nhận nhập kho':'Xác nhận xuất kho',async()=>{
         await cocqRead;
-        const typed=(($('#tNewProd')&&$('#tNewProd').value)||'').trim();
+        const addingNew=!!($('#tNewProdField')&&!$('#tNewProdField').hidden);
+        const typed=addingNew?(($('#tNewProd')&&$('#tNewProd').value)||'').trim():'';
         let c=$('#tCat').value;
         let p=null;
         let custom=false;
-        if(typed){
+        if(addingNew){
+          if(!typed){toast('Nhập tên sản phẩm mới','bad');return false;}
           const hit=catalogProductByName(c, typed);
           if(hit){ c=hit.cat; p=hit.p; }
           else { custom=true; p={id:null,name:typed,cost:0,unit:''}; }
@@ -14476,10 +14483,12 @@ function transModal(t){
           p=catList(c).find(x=>x.id==+$('#tProd').value)||null;
         }
         const qty=Math.max(0, Math.round(parseAmountInput($('#tQty').value,{decimal:false})));
-        const pr=Math.max(0, Math.round(parseAmountInput($('#tPrice')?$('#tPrice').value:'',{decimal:false})));
+        const pr=edit&&t&&t.price!=null&&t.price!==''?Math.max(0, Math.round(Number(t.price)||0)):0;
         const party=$('#tParty')?($('#tParty').value||'').trim():'';
         const series=(($('#tSeries')&&$('#tSeries').value)||'').trim();
         const unit=(($('#tUnit')&&$('#tUnit').value)||'').trim();
+        const bhRaw=(($('#tBh')&&$('#tBh').value)||'').trim();
+        const bhMonths=bhRaw===''?null:Math.max(0, Math.round(parseAmountInput(bhRaw,{decimal:false})));
         const cocq=edit?String(t.cocq||'').trim():'';
         if(!p||!String(p.name||'').trim()){toast('Chọn sản phẩm','bad');return false;}
         if(qty<1){toast('Số lượng phải từ 1 trở lên','bad');return false;}
@@ -14487,8 +14496,8 @@ function transModal(t){
         const now=new Date(),p2=n=>String(n).padStart(2,'0');
         const obj=edit?t:{id:++DB.seq.t,date:now.toISOString().slice(0,16),active:true,
           code:'NK-'+`${now.getFullYear()}${p2(now.getMonth()+1)}${p2(now.getDate())}-`+String(DB.seq.t).padStart(3,'0')};
-        Object.assign(obj,{kind:'in',cat:c,pid:custom?null:p.id,name:p.name,qty,series,unit,cocq,price:pr,party:party||'Không chọn',
-          partyPhone:obj.partyPhone||'',ref:edit?(t.ref||''):'',note:$('#tNote').value});
+        Object.assign(obj,{kind:'in',cat:c,pid:custom?null:p.id,name:p.name,qty,series,unit,cocq,bhMonths,price:pr,party:party||'Không chọn',
+          partyPhone:obj.partyPhone||'',ref:edit?(t.ref||''):'',note:edit?(t.note||''):''});
         if(custom) obj.stockId=null;
         if(!edit) obj.warehouse=inWh==='bd'?'bd':'hcm';
         if(cocqTouched){
@@ -14514,19 +14523,56 @@ function transModal(t){
         toast('Đã nhập kho '+qty+' '+strip(p.name),'ok');
         saveDB();renderPage();return true;},
       {okClass:kind==='in'?'btn-green':'btn-primary',cancel:'Đóng'});
+    const catalogBhMonths=p=>{
+      if(!p||p.bh==null||p.bh==='') return '';
+      const n=Number(p.bh);
+      if(!Number.isFinite(n)||n<=0) return '';
+      return groupAmountInput(Math.round(n*12),{decimal:false});
+    };
+    const applyBhFromProduct=(p, force)=>{
+      const el=$('#tBh');
+      if(!el) return;
+      const months=catalogBhMonths(p);
+      if(!months) return;
+      if(force||!String(el.value||'').trim()) el.value=months;
+    };
+    const setNewProd=on=>{
+      const prodField=$('#tProdField');
+      const newField=$('#tNewProdField');
+      if(prodField) prodField.hidden=!!on;
+      if(newField) newField.hidden=!on;
+      if(!on){
+        const inp=$('#tNewProd');
+        if(inp) inp.value='';
+        const p=catList($('#tCat').value).find(x=>x.id==+$('#tProd').value);
+        applyBhFromProduct(p, true);
+        if(p&&p.unit){ const unitEl=$('#tUnit'); if(unitEl) unitEl.value=p.unit; }
+      }else{
+        const inp=$('#tNewProd');
+        if(inp) inp.focus();
+        const bh=$('#tBh');
+        if(bh) bh.value='';
+      }
+    };
     const fill=()=>{const c=$('#tCat').value;
       $('#tProd').innerHTML=catList(c).map(p=>`<option value="${p.id}" ${t&&String(t.pid)===String(p.id)?'selected':''}>${esc(strip(p.name))}</option>`).join('');
+      const adding=!!($('#tNewProdField')&&!$('#tNewProdField').hidden);
+      if(adding) return;
       const p=catList(c).find(x=>x.id==+$('#tProd').value);
-      if(p&&!t&&$('#tPrice')) $('#tPrice').value=groupAmountInput(p.cost||0,{decimal:false});
       if(p&&p.unit){
         const unitEl=$('#tUnit');
         if(unitEl&&!String(unitEl.value||'').trim()) unitEl.value=p.unit;
       }
+      applyBhFromProduct(p, false);
     };
     $('#tCat').onchange=fill;$('#tProd').onchange=()=>{const p=catList($('#tCat').value).find(x=>x.id==+$('#tProd').value);
-      if(p&&$('#tPrice')) $('#tPrice').value=groupAmountInput(p.cost||0,{decimal:false});
       if(p&&p.unit){ const unitEl=$('#tUnit'); if(unitEl) unitEl.value=p.unit; }
+      applyBhFromProduct(p, true);
     };
+    const newBtn=$('#tNewProdBtn');
+    if(newBtn) newBtn.onclick=()=>setNewProd(true);
+    const newCancel=$('#tNewProdCancel');
+    if(newCancel) newCancel.onclick=()=>setNewProd(false);
     const seriesEl=$('#tSeries'), qtyEl=$('#tQty');
     if(seriesEl&&qtyEl) seriesEl.addEventListener('input', ()=>applySeriesQty(seriesEl, qtyEl));
     const partyAdd=$('#tPartyAdd');
