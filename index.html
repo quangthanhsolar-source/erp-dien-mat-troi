@@ -4336,15 +4336,42 @@ async function sbClearTable(table,idCol){
   const {error}=await sb.from(table).delete().not(idCol,'is',null);
   if(error)throw error;
 }
+function slimSettingsPayload(data){
+  const walk=v=>{
+    if(typeof v==='string') return v.indexOf('data:')===0&&v.length>4000?'':v;
+    if(!v||typeof v!=='object') return v;
+    if(Array.isArray(v)) return v.map(walk);
+    const o={};
+    Object.keys(v).forEach(k=>{ o[k]=walk(v[k]); });
+    return o;
+  };
+  const slim=walk(data)||{};
+  if(Array.isArray(slim._attendance)) slim._attendance=attScalarsOnly(slim._attendance);
+  return slim;
+}
+function sbUpsertErrorCanSplit(error){
+  const msg=String((error&&(error.message||error.details||error.hint||error.code))||error||'');
+  return /timeout|payload|too large|413|57014|statement|request entity|entity too large/i.test(msg);
+}
 async function sbUpsertChunks(table,rows,onConflict){
   if(table==='app_users') rows=collapseAppUserWireRows(rows);
   if(!rows||!rows.length)return;
-  // products / CRM survey imgs có data URL → chunk nhỏ để tránh payload quá lớn
-  const chunk=table==='products'?15:(table==='crm_leads'?10:200);
-  for(let i=0;i<rows.length;i+=chunk){
-    const part=rows.slice(i,i+chunk);
+  // products / CRM / phiếu có data URL → chunk nhỏ để tránh payload quá lớn
+  const chunk=table==='products'?15:(table==='crm_leads'?10:(table==='quotes'||table==='stock_transactions'?20:200));
+  const upsertPart=async(part)=>{
+    if(!part.length) return;
     const {error}=await sb.from(table).upsert(part,onConflict?{onConflict}:undefined);
-    if(error)throw error;
+    if(!error) return;
+    if(part.length>1&&sbUpsertErrorCanSplit(error)){
+      const mid=Math.ceil(part.length/2);
+      await upsertPart(part.slice(0,mid));
+      await upsertPart(part.slice(mid));
+      return;
+    }
+    throw error;
+  };
+  for(let i=0;i<rows.length;i+=chunk){
+    await upsertPart(rows.slice(i,i+chunk));
   }
 }
 /** Ghi trước, chỉ xóa bản ghi thừa sau khi upsert OK — không bao giờ xóa sạch bảng trước khi ghi. */
@@ -4857,32 +4884,36 @@ async function pushDBToSupabase(){
         }
         if(crmGone.length){
           const {error:crmDelErr}=await sb.from('crm_leads').delete().in('id',crmGone);
-          if(crmDelErr) throw crmDelErr;
-          forgetCrmAck(crmGone);
-          DB.deletedCrmIds=[];
-          try{ _saveDB(); }catch(e){}
+          if(crmDelErr) console.warn('crm delete', crmDelErr);
+          else{
+            forgetCrmAck(crmGone);
+            DB.deletedCrmIds=[];
+            try{ _saveDB(); }catch(e){}
+          }
         }
       })(),
       (async()=>{
         await sbUpsertThenPrune('suppliers',supplierRows,'id',{noPrune:true});
+        let supDelOk=true;
         for(let si=0;si<supTombs.length;si+=80){
           const part=supTombs.slice(si,si+80);
           const {error:sDelErr}=await sb.from('suppliers').delete().in('id',part);
-          if(sDelErr) throw sDelErr;
+          if(sDelErr){ supDelOk=false; console.warn('supplier delete', sDelErr); }
         }
-        if(supTombs.length){
+        if(supTombs.length&&supDelOk){
           DB.deletedSupplierIds=[];
           try{ _saveDB(); }catch(e){}
         }
       })(),
       (async()=>{
         await sbUpsertThenPrune('quotes',quoteRows,'code',{noPrune:true});
+        let quoteDelOk=true;
         for(let qi=0;qi<quoteTombs.length;qi+=80){
           const part=quoteTombs.slice(qi,qi+80);
           const {error:qDelErr}=await sb.from('quotes').delete().in('code',part);
-          if(qDelErr) throw qDelErr;
+          if(qDelErr){ quoteDelOk=false; console.warn('quote delete', qDelErr); }
         }
-        if(quoteTombs.length){
+        if(quoteTombs.length&&quoteDelOk){
           DB.deletedQuoteCodes=[];
           try{ _saveDB(); }catch(e){}
         }
@@ -4893,7 +4924,7 @@ async function pushDBToSupabase(){
         for(let ti=0;ti<transTombs.length;ti+=80){
           const part=transTombs.slice(ti,ti+80);
           const {error:tDelErr}=await sb.from('stock_transactions').delete().in('id',part);
-          if(tDelErr) throw tDelErr;
+          if(tDelErr) console.warn('trans delete', tDelErr);
         }
       })(),
       (async()=>{
@@ -4927,54 +4958,60 @@ async function pushDBToSupabase(){
     }else{
       attPayload=attScalarsOnly(DB.attendance);
     }
-    const {error:setErr}=await sb.from('erp_settings').upsert({
+    const settingsData={
+      ...(DB.settings||{}),
+      crmOverrides:(()=>{
+        // Đồng bộ override CRM qua erp_settings (kể cả khi cột note/survey_imgs chưa có trên crm_leads)
+        const ov=(DB.settings&&DB.settings.crmOverrides)||loadCrmOverrides()||{};
+        const slim={};
+        Object.keys(ov).forEach(id=>{
+          const o=ov[id]; if(!o) return;
+          slim[id]={
+            updatedAt:Number(o.updatedAt)||Date.now(),
+            name:o.name||'', phone:o.phone||'', address:o.address||'', demand:o.demand||'',
+            owner:o.owner||'', date:o.date||'', source:o.source||'', status:o.status||'', note:o.note||'',
+            surveyFiles:Array.isArray(o.surveyFiles)?o.surveyFiles.map(f=>({
+              id:f.id, name:f.name, mime:f.mime, size:f.size, kind:f.kind,
+              thumb:(typeof f.thumb==='string'&&f.thumb.length<24000)?f.thumb:''
+            })):[],
+            quoteFiles:Array.isArray(o.quoteFiles)?o.quoteFiles.map(f=>({
+              id:f.id, name:f.name, mime:f.mime, size:f.size, kind:f.kind,
+              thumb:(typeof f.thumb==='string'&&f.thumb.length<24000)?f.thumb:''
+            })):[]
+          };
+        });
+        return slim;
+      })(),
+      // Chỉ sync URL http — không đẩy data URL ảnh (payload nhẹ khi nhiều user)
+      _pimgOverrides:(()=>{
+        const o=loadPimgOverrides()||{};
+        const slim={};
+        Object.keys(o).forEach(k=>{
+          const v=o[k];
+          if(typeof v==='string'&&v.startsWith('http')) slim[k]=v;
+        });
+        return slim;
+      })(),
+      _deletedQuoteCodes:quoteTombs,
+      _deletedTransIds:transTombs,
+      _deletedProductCodes:Array.isArray(DB.deletedProductCodes)?DB.deletedProductCodes:[],
+      _deletedUserIds:Array.isArray(DB.deletedUserIds)?DB.deletedUserIds:[],
+      _deletedUserEmails:Array.isArray(DB.deletedUserEmails)?DB.deletedUserEmails:[],
+      _contracts:Array.isArray(DB.contracts)?DB.contracts:[],
+      _workPlans:wpPlansPayload(),
+      _assets:assetSheetPayload(),
+      _attendance:attPayload
+    };
+    let {error:setErr}=await sb.from('erp_settings').upsert({
       id:'main',
-      data:{
-        ...(DB.settings||{}),
-        crmOverrides:(()=>{
-          // Đồng bộ override CRM qua erp_settings (kể cả khi cột note/survey_imgs chưa có trên crm_leads)
-          const ov=(DB.settings&&DB.settings.crmOverrides)||loadCrmOverrides()||{};
-          const slim={};
-          Object.keys(ov).forEach(id=>{
-            const o=ov[id]; if(!o) return;
-            slim[id]={
-              updatedAt:Number(o.updatedAt)||Date.now(),
-              name:o.name||'', phone:o.phone||'', address:o.address||'', demand:o.demand||'',
-              owner:o.owner||'', date:o.date||'', source:o.source||'', status:o.status||'', note:o.note||'',
-              surveyFiles:Array.isArray(o.surveyFiles)?o.surveyFiles.map(f=>({
-                id:f.id, name:f.name, mime:f.mime, size:f.size, kind:f.kind,
-                thumb:(typeof f.thumb==='string'&&f.thumb.length<24000)?f.thumb:''
-              })):[],
-              quoteFiles:Array.isArray(o.quoteFiles)?o.quoteFiles.map(f=>({
-                id:f.id, name:f.name, mime:f.mime, size:f.size, kind:f.kind,
-                thumb:(typeof f.thumb==='string'&&f.thumb.length<24000)?f.thumb:''
-              })):[]
-            };
-          });
-          return slim;
-        })(),
-        // Chỉ sync URL http — không đẩy data URL ảnh (payload nhẹ khi nhiều user)
-        _pimgOverrides:(()=>{
-          const o=loadPimgOverrides()||{};
-          const slim={};
-          Object.keys(o).forEach(k=>{
-            const v=o[k];
-            if(typeof v==='string'&&v.startsWith('http')) slim[k]=v;
-          });
-          return slim;
-        })(),
-        _deletedQuoteCodes:quoteTombs,
-        _deletedTransIds:transTombs,
-        _deletedProductCodes:Array.isArray(DB.deletedProductCodes)?DB.deletedProductCodes:[],
-        _deletedUserIds:Array.isArray(DB.deletedUserIds)?DB.deletedUserIds:[],
-        _deletedUserEmails:Array.isArray(DB.deletedUserEmails)?DB.deletedUserEmails:[],
-        _contracts:Array.isArray(DB.contracts)?DB.contracts:[],
-        _workPlans:wpPlansPayload(),
-        _assets:assetSheetPayload(),
-        _attendance:attPayload
-      },
+      data:settingsData,
       updated_at:now
     });
+    if(setErr&&sbUpsertErrorCanSplit(setErr)){
+      const slim=slimSettingsPayload(settingsData);
+      const retry=await sb.from('erp_settings').upsert({id:'main', data:slim, updated_at:now});
+      setErr=retry.error;
+    }
     if(setErr)throw setErr;
     settingsWritten=true;
     }
@@ -5006,6 +5043,10 @@ async function pushDBToSupabase(){
   }catch(e){
     console.warn('pushDB',e);
     _lastPushErr=e;
+    const msg=String((e&&(e.message||e.details||e.code))||e||'');
+    if(/jwt|expired|invalid claim|401|403/i.test(msg)){
+      try{ await sb.auth.refreshSession(); }catch(err){}
+    }
     return false;
   }
 }
@@ -5577,7 +5618,12 @@ async function enterApp(u, opt){
     // Có thay đổi chưa đẩy lên cloud → PUSH TRƯỚC; nếu push lỗi thì KHÔNG pull (tránh đè mất bản mới)
     let skipPull=false;
     if(isDBDirty()&&_syncBase){
-      const pushed=await flushPushDB();
+      try{ await sb.auth.refreshSession(); }catch(e){}
+      let pushed=await flushPushDB();
+      if(!pushed){
+        try{ await sb.auth.refreshSession(); }catch(e){}
+        pushed=await flushPushDB();
+      }
       if(!pushed){
         toast('Chưa đẩy hết lên Supabase — giữ bản trên máy này, không tải bản cũ từ cloud','bad');
         skipPull=true;
