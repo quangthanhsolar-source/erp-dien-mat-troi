@@ -3838,7 +3838,8 @@ function crmRowAcked(r){
 function countUnackedCrm(){
   return (DB.crm||[]).filter(r=>r&&r.id!=null&&!crmRowAcked(r)).length;
 }
-function ackCrmRows(rows){
+function ackCrmRows(rows, opt){
+  opt=opt||{};
   const ack=loadCrmAck();
   const sigs=loadCrmFileSig();
   (rows||[]).forEach(r=>{
@@ -3846,7 +3847,7 @@ function ackCrmRows(rows){
     const now=crmRowAckHash(r);
     const sent=r._ackHash||now;
     if(sent===now) ack[String(r.id)]=now;
-    sigs[String(r.id)]=crmFileSig(r);
+    if(opt.files!==false) sigs[String(r.id)]=crmFileSig(r);
     delete r._ackHash;
   });
   saveCrmAck(ack);
@@ -4864,80 +4865,100 @@ async function pushDBToSupabase(){
     const supTombs=[...new Set((DB.deletedSupplierIds||[]).map(Number).filter(n=>n))];
     const quoteTombs=[...new Set((DB.deletedQuoteCodes||[]).map(c=>String(c||'').trim()).filter(Boolean))];
     const transTombs=[...new Set((DB.deletedTransIds||[]).map(Number).filter(n=>n))];
-    // Các bảng độc lập ghi song song để một lần lưu không phải chờ lần lượt từng bảng.
-    await Promise.all([
-      (async()=>{
-        await sbUpsertThenPrune('products',productRows,'id',{noPrune:true});
-        await sbDeleteTombstonedProducts();
-      })(),
-      sbUpsertThenPrune('customers',customerRows,'id',{noPrune:true}),
-      (async()=>{
-        try{
-          await sbUpsertThenPrune('crm_leads',crmRows,'id',{noPrune:true});
-          ackCrmRows(crmChanged);
-          markCrmSaveVisible();
-        }catch(crmSyncErr){
-          const msg=String((crmSyncErr&&crmSyncErr.message)||crmSyncErr||'');
-          if(!/note|survey_imgs|column/i.test(msg)) throw crmSyncErr;
-          const crmCore=crmRows.map(r=>{
-            const {note,survey_imgs,...rest}=r;
-            return rest;
-          });
-          await sbUpsertThenPrune('crm_leads',crmCore,'id',{noPrune:true});
-          ackCrmRows(crmChanged);
-          markCrmSaveVisible();
-          console.warn('CRM sync: thiếu cột note/survey_imgs trên Supabase — đã đẩy phần còn lại. Chạy migration 20261024143000_crm_leads_note_survey_imgs.sql');
-        }
-        if(crmGone.length){
-          const {error:crmDelErr}=await sb.from('crm_leads').delete().in('id',crmGone);
-          if(crmDelErr) console.warn('crm delete', crmDelErr);
-          else{
-            forgetCrmAck(crmGone);
-            DB.deletedCrmIds=[];
-            try{ _saveDB(); }catch(e){}
-          }
-        }
-      })(),
-      (async()=>{
-        await sbUpsertThenPrune('suppliers',supplierRows,'id',{noPrune:true});
-        let supDelOk=true;
-        for(let si=0;si<supTombs.length;si+=80){
-          const part=supTombs.slice(si,si+80);
-          const {error:sDelErr}=await sb.from('suppliers').delete().in('id',part);
-          if(sDelErr){ supDelOk=false; console.warn('supplier delete', sDelErr); }
-        }
-        if(supTombs.length&&supDelOk){
-          DB.deletedSupplierIds=[];
+    // Mỗi bảng ghi riêng. Một bảng lỗi không được chặn các bảng đã ghi xong.
+    const ok={products:false,customers:false,crm:false,suppliers:false,quotes:false,stock:false,trans:false,users:false};
+    const failStep=(name,e)=>{
+      console.warn('push', name, e);
+      _lastPushErr=e;
+      const msg=String((e&&(e.message||e.details||e.code))||e||'');
+      if(/jwt|expired|invalid claim|401|403/i.test(msg)){
+        try{ sb.auth.refreshSession(); }catch(err){}
+      }
+    };
+    try{
+      await sbUpsertThenPrune('products',productRows,'id',{noPrune:true});
+      await sbDeleteTombstonedProducts();
+      ok.products=true;
+    }catch(e){ failStep('products', e); }
+    try{
+      await sbUpsertThenPrune('customers',customerRows,'id',{noPrune:true});
+      ok.customers=true;
+    }catch(e){ failStep('customers', e); }
+    try{
+      let crmFilesSent=true;
+      try{
+        await sbUpsertThenPrune('crm_leads',crmRows,'id',{noPrune:true});
+      }catch(crmSyncErr){
+        const msg=String((crmSyncErr&&crmSyncErr.message)||crmSyncErr||'');
+        const columnMiss=/note|survey_imgs|column/i.test(msg);
+        if(!columnMiss&&!sbUpsertErrorCanSplit(crmSyncErr)) throw crmSyncErr;
+        const crmCore=crmRows.map(r=>{
+          const {note,survey_imgs,...rest}=r;
+          return rest;
+        });
+        await sbUpsertThenPrune('crm_leads',crmCore,'id',{noPrune:true});
+        crmFilesSent=!columnMiss?false:crmRows.every(r=>!r.survey_imgs);
+        if(columnMiss) console.warn('CRM sync: thiếu cột note/survey_imgs trên Supabase — đã đẩy phần còn lại.');
+      }
+      ackCrmRows(crmChanged, {files:crmFilesSent});
+      markCrmSaveVisible();
+      if(crmGone.length){
+        const {error:crmDelErr}=await sb.from('crm_leads').delete().in('id',crmGone);
+        if(crmDelErr) console.warn('crm delete', crmDelErr);
+        else{
+          forgetCrmAck(crmGone);
+          DB.deletedCrmIds=[];
           try{ _saveDB(); }catch(e){}
         }
-      })(),
-      (async()=>{
-        await sbUpsertThenPrune('quotes',quoteRows,'code',{noPrune:true});
-        let quoteDelOk=true;
-        for(let qi=0;qi<quoteTombs.length;qi+=80){
-          const part=quoteTombs.slice(qi,qi+80);
-          const {error:qDelErr}=await sb.from('quotes').delete().in('code',part);
-          if(qDelErr){ quoteDelOk=false; console.warn('quote delete', qDelErr); }
-        }
-        if(quoteTombs.length&&quoteDelOk){
-          DB.deletedQuoteCodes=[];
-          try{ _saveDB(); }catch(e){}
-        }
-      })(),
-      sbUpsertThenPrune('stock_items',stockRows,'id',{noPrune:true}),
-      (async()=>{
-        await sbUpsertThenPrune('stock_transactions',transRows,'id',{noPrune:true});
-        for(let ti=0;ti<transTombs.length;ti+=80){
-          const part=transTombs.slice(ti,ti+80);
-          const {error:tDelErr}=await sb.from('stock_transactions').delete().in('id',part);
-          if(tDelErr) console.warn('trans delete', tDelErr);
-        }
-      })(),
-      (async()=>{
-        await sbDeleteCollapsedSeedUsers();
-        await sbUpsertThenPrune('app_users',userRows,'id',{noPrune:true});
-      })()
-    ]);
+      }
+      ok.crm=true;
+    }catch(e){ failStep('crm', e); }
+    try{
+      await sbUpsertThenPrune('suppliers',supplierRows,'id',{noPrune:true});
+      let supDelOk=true;
+      for(let si=0;si<supTombs.length;si+=80){
+        const part=supTombs.slice(si,si+80);
+        const {error:sDelErr}=await sb.from('suppliers').delete().in('id',part);
+        if(sDelErr){ supDelOk=false; console.warn('supplier delete', sDelErr); }
+      }
+      if(supTombs.length&&supDelOk){
+        DB.deletedSupplierIds=[];
+        try{ _saveDB(); }catch(e){}
+      }
+      ok.suppliers=true;
+    }catch(e){ failStep('suppliers', e); }
+    try{
+      await sbUpsertThenPrune('quotes',quoteRows,'code',{noPrune:true});
+      let quoteDelOk=true;
+      for(let qi=0;qi<quoteTombs.length;qi+=80){
+        const part=quoteTombs.slice(qi,qi+80);
+        const {error:qDelErr}=await sb.from('quotes').delete().in('code',part);
+        if(qDelErr){ quoteDelOk=false; console.warn('quote delete', qDelErr); }
+      }
+      if(quoteTombs.length&&quoteDelOk){
+        DB.deletedQuoteCodes=[];
+        try{ _saveDB(); }catch(e){}
+      }
+      ok.quotes=true;
+    }catch(e){ failStep('quotes', e); }
+    try{
+      await sbUpsertThenPrune('stock_items',stockRows,'id',{noPrune:true});
+      ok.stock=true;
+    }catch(e){ failStep('stock', e); }
+    try{
+      await sbUpsertThenPrune('stock_transactions',transRows,'id',{noPrune:true});
+      for(let ti=0;ti<transTombs.length;ti+=80){
+        const part=transTombs.slice(ti,ti+80);
+        const {error:tDelErr}=await sb.from('stock_transactions').delete().in('id',part);
+        if(tDelErr) console.warn('trans delete', tDelErr);
+      }
+      ok.trans=true;
+    }catch(e){ failStep('trans', e); }
+    try{
+      await sbDeleteCollapsedSeedUsers();
+      await sbUpsertThenPrune('app_users',userRows,'id',{noPrune:true});
+      ok.users=true;
+    }catch(e){ failStep('users', e); }
 
     let settingsWritten=false;
     const settingsChanged=!!(_syncBase&&_syncBase.settings!==syncHash(DB.settings||{}));
@@ -5008,43 +5029,52 @@ async function pushDBToSupabase(){
       _assets:assetSheetPayload(),
       _attendance:attPayload
     };
-    let {error:setErr}=await sb.from('erp_settings').upsert({
-      id:'main',
-      data:settingsData,
-      updated_at:now
-    });
-    if(setErr&&sbUpsertErrorCanSplit(setErr)){
-      const slim=slimSettingsPayload(settingsData);
-      const retry=await sb.from('erp_settings').upsert({id:'main', data:slim, updated_at:now});
-      setErr=retry.error;
+    try{
+      let {error:setErr}=await sb.from('erp_settings').upsert({
+        id:'main',
+        data:settingsData,
+        updated_at:now
+      });
+      if(setErr&&sbUpsertErrorCanSplit(setErr)){
+        const slim=slimSettingsPayload(settingsData);
+        const retry=await sb.from('erp_settings').upsert({id:'main', data:slim, updated_at:now});
+        setErr=retry.error;
+      }
+      if(setErr) throw setErr;
+      settingsWritten=true;
+    }catch(e){ failStep('settings', e); }
     }
-    if(setErr)throw setErr;
-    settingsWritten=true;
-    }
-    const seq=DB.seq||{q:0,t:0,u:0,p:0};
-    const {error:seqErr}=await sb.from('erp_seq').upsert({
-      id:'main',q:Number(seq.q)||0,t:Number(seq.t)||0,u:Number(seq.u)||0,p:Number(seq.p)||0,updated_at:now
-    });
-    if(seqErr)throw seqErr;
+    let seqOk=false;
+    try{
+      const seq=DB.seq||{q:0,t:0,u:0,p:0};
+      const {error:seqErr}=await sb.from('erp_seq').upsert({
+        id:'main',q:Number(seq.q)||0,t:Number(seq.t)||0,u:Number(seq.u)||0,p:Number(seq.p)||0,updated_at:now
+      });
+      if(seqErr) throw seqErr;
+      seqOk=true;
+    }catch(e){ failStep('seq', e); }
     // Có sửa mới trong lúc đang đẩy — đừng đánh dấu bản mới là đã lên cloud.
     if(_dbRev!==pushRev) return 'again';
     const forget=[];
-    crmGone.forEach(id=>forget.push(['crm', id]));
-    supTombs.forEach(id=>forget.push(['suppliers', id]));
-    quoteTombs.forEach(code=>forget.push(['quotes', code]));
-    transTombs.forEach(id=>forget.push(['trans', id]));
+    if(ok.crm) crmGone.forEach(id=>forget.push(['crm', id]));
+    if(ok.suppliers) supTombs.forEach(id=>forget.push(['suppliers', id]));
+    if(ok.quotes) quoteTombs.forEach(code=>forget.push(['quotes', code]));
+    if(ok.trans) transTombs.forEach(id=>forget.push(['trans', id]));
     notePushedSync({
-      products:productSent,
-      customers:customerSent,
-      suppliers:supplierSent,
-      quotes:quoteSent,
-      stock:stockSent,
-      trans:transSent,
-      users:userSent,
-      crm:crmChanged,
+      products:ok.products?productSent:[],
+      customers:ok.customers?customerSent:[],
+      suppliers:ok.suppliers?supplierSent:[],
+      quotes:ok.quotes?quoteSent:[],
+      stock:ok.stock?stockSent:[],
+      trans:ok.trans?transSent:[],
+      users:ok.users?userSent:[],
+      crm:ok.crm?crmChanged:[],
       forget,
       settings:settingsWritten
     });
+    const settingsNeeded=settingsChanged||wpPlansChanged||assetsChanged||attChanged||quoteTombs.length||transTombs.length||crmRows.length;
+    const rowsOk=ok.products&&ok.customers&&ok.crm&&ok.suppliers&&ok.quotes&&ok.stock&&ok.trans&&ok.users;
+    if(!rowsOk||!seqOk||(settingsNeeded&&!settingsWritten)) return false;
     return true;
   }catch(e){
     console.warn('pushDB',e);
@@ -5181,7 +5211,7 @@ function enqueuePushDB(){
             if(res==='again') _sbPushAgain=true;
             break;
           }
-          await new Promise(r=>setTimeout(r, 200*(attempt+1)));
+          await new Promise(r=>setTimeout(r, 800*(attempt+1)));
         }
         ok=attemptOk;
         if(!ok) break;
