@@ -366,7 +366,9 @@ tbody tr:active{background:var(--surface)}
 .ord-tbl th{padding:8px 8px;font-size:9px;letter-spacing:.04em}
 .ord-tbl td{padding:8px 8px;font-size:12.5px;vertical-align:top}
 .ord-tbl .ord-multi{white-space:pre-wrap;line-height:1.35;max-width:280px;max-height:4.6em;overflow:hidden}
-.ord-tbl .crm-info{white-space:pre-wrap;line-height:1.45;min-width:240px;max-width:460px}
+.ord-tbl .crm-info{white-space:pre-wrap;line-height:1.45;min-width:240px;max-width:460px;max-height:none;overflow:visible}
+.tbl-card .tbl-wrap{max-width:100%}
+.ord-tbl{width:max-content;min-width:100%}
 .ord-tbl .ord-note{white-space:pre-wrap;line-height:1.35;max-width:200px;max-height:4.6em;overflow:hidden;color:var(--muted);font-size:12px}
 .ord-tbl .crm-note-cell{min-width:160px;max-width:360px;white-space:normal}
 .ord-tbl td.crm-note-cell .ord-note{max-width:none;max-height:none;overflow:visible;text-overflow:unset;white-space:pre-wrap;display:block;-webkit-line-clamp:unset;-webkit-box-orient:unset;word-break:break-word}
@@ -4203,6 +4205,7 @@ function sbBundleToPayload(bundle){
       phone:r.phone||'',
       address:r.address||'',
       demand:crmDemandCoerce(r.demand),
+      region:crmDemandRegion(r.demand)||undefined,
       owner:r.owner||'',
       date:r.lead_date||'',
       source:r.source||'',
@@ -4843,7 +4846,10 @@ async function pushDBToSupabase(){
       name:r.name||'',
       phone:r.phone||null,
       address:r.address||null,
-      demand:r.demand||null,
+      demand:(()=>{
+        const known=crmKnownRegion(r);
+        return known?crmDemandPack(r.demand, known)||null:(crmDemandStripRegion(r.demand)||null);
+      })(),
       owner:r.owner||null,
       lead_date:r.date||null,
       source:r.source||null,
@@ -10849,17 +10855,29 @@ function crmMonthLabel(d){
   const m=String(d||'').slice(0,7).match(/^(\d{4})-(\d{2})$/);
   return m?('Tháng '+Number(m[2])+'/'+m[1]):'—';
 }
+function crmDemandStripRegion(raw){
+  return String(raw==null?'':raw).replace(/\u2063(?:mien_tay|hcm)\s*$/,'');
+}
+function crmDemandRegion(raw){
+  const m=String(raw==null?'':raw).match(/\u2063(mien_tay|hcm)\s*$/);
+  return m?m[1]:'';
+}
+function crmDemandPack(demand, region){
+  const text=crmDemandStripRegion(demand).trim();
+  const tag=region==='mien_tay'?'mien_tay':'hcm';
+  return text+'\u2063'+tag;
+}
 function crmDemandCoerce(raw){
   if(typeof raw==='number' && Number.isFinite(raw)) return Math.round(raw);
   if(raw==null) return '';
-  const s=String(raw).trim();
+  const s=crmDemandStripRegion(raw).trim();
   if(!s) return '';
   if(/^[\d.\s]+$/.test(s)) return Math.max(0, Math.round(parseAmountInput(s,{decimal:false})));
   return s;
 }
 function crmDemandShown(raw){
   if(typeof raw==='number' && Number.isFinite(raw)) return groupAmountInput(String(Math.round(raw)),{decimal:false});
-  const s=String(raw==null?'':raw).trim();
+  const s=crmDemandStripRegion(raw).trim();
   if(!s) return '';
   if(/^[\d.\s]+$/.test(s)) return groupAmountInput(s,{decimal:false});
   return s;
@@ -11792,24 +11810,41 @@ function crmRememberRegion(r){
   if(!DB.settings.crmRegions||typeof DB.settings.crmRegions!=='object'||Array.isArray(DB.settings.crmRegions)) DB.settings.crmRegions={};
   DB.settings.crmRegions[String(r.id)]={region, updatedAt:Date.now()};
 }
+function crmStaffHomeRegion(owner){
+  const key=orderStaffNameKey(owner);
+  if(!key||crmIsUnassigned(owner)) return '';
+  const u=(DB.users||[]).find(x=>x&&orderStaffNameKey(x.name)===key);
+  if(!u) return '';
+  return effectiveUserRole(u)==='sales_mien_tay'?'mien_tay':'';
+}
+function crmKnownRegion(r){
+  if(!r) return '';
+  const tagged=crmDemandRegion(r.demand);
+  if(tagged) return tagged;
+  const rec=r.id!=null?crmRegionMap()[String(r.id)]:null;
+  if(rec){
+    const explicit=(typeof rec==='object'?rec.region:rec)==='mien_tay'?'mien_tay':'hcm';
+    const stamped=typeof rec==='object'&&Number(rec.updatedAt)>0;
+    if(stamped||explicit==='mien_tay') return explicit;
+  }
+  if(r.region==='mien_tay') return 'mien_tay';
+  const home=crmStaffHomeRegion(r.owner);
+  if(home) return home;
+  if(r.region==='hcm') return 'hcm';
+  return '';
+}
 function crmApplyRegionsToDB(){
-  const map=crmRegionMap();
   let n=0;
   (DB.crm||[]).forEach(r=>{
     if(!r||r.id==null) return;
-    const rec=map[String(r.id)];
-    let region='hcm';
-    if(rec) region=(typeof rec==='object'?rec.region:rec)==='mien_tay'?'mien_tay':'hcm';
-    else if(r.region==='mien_tay') region='mien_tay';
+    const region=crmKnownRegion(r);
+    if(!region) return;
     if(r.region!==region){ r.region=region; n++; }
   });
   return n;
 }
 function crmRegionOf(r){
-  if(!r) return 'hcm';
-  const rec=r.id!=null?crmRegionMap()[String(r.id)]:null;
-  if(rec) return (typeof rec==='object'?rec.region:rec)==='mien_tay'?'mien_tay':'hcm';
-  return r.region==='mien_tay'?'mien_tay':'hcm';
+  return crmKnownRegion(r)||'hcm';
 }
 function crmRoleRegionLock(){
   const role=effectiveUserRole(ME);
