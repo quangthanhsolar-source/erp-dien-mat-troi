@@ -5625,14 +5625,11 @@ async function enterApp(u, opt){
     let skipPull=false;
     if(isDBDirty()&&_syncBase){
       try{ await sb.auth.refreshSession(); }catch(e){}
-      let pushed=await flushPushDB();
+      const pushed=await flushPushDB();
       if(!pushed){
-        try{ await sb.auth.refreshSession(); }catch(e){}
-        pushed=await flushPushDB();
-      }
-      if(!pushed){
-        toast('Chưa đẩy hết lên Supabase — giữ bản trên máy này, không tải bản cũ từ cloud','bad');
+        // Giữ dữ liệu trên máy, thử đẩy lại nền. Không hiện banner cam.
         skipPull=true;
+        setTimeout(()=>{ softCloudSync('quiet-retry'); }, 2500);
       }
     }
     if(skipPull){
