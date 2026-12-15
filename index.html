@@ -5201,8 +5201,8 @@ function schedulePushDB(immediate){
   }
   if(_sbPushTimer){ clearTimeout(_sbPushTimer); _sbPushTimer=null; }
   // Lưu là đẩy ngay. Lần đang chạy dở thì xếp đúng một lần kế tiếp, không chờ thêm.
-  if(immediate===false){
-    _sbPushTimer=setTimeout(()=>{ _sbPushTimer=null; enqueuePushDB(); }, 0);
+  if(immediate!==true){
+    _sbPushTimer=setTimeout(()=>{ _sbPushTimer=null; enqueuePushDB(); }, 700);
     return;
   }
   enqueuePushDB();
@@ -5308,8 +5308,8 @@ async function softCloudSync(reason){
     if(ok){
       _localSyncStamp=await fetchErpSyncStamp()||stamp;
       const r=routeFromUrl();
-      // Giữ form báo giá đang soạn; các trang khác refresh ngay
-      if(r && r!=='quote-new') renderPage();
+      // Không dựng lại trang khi đang gõ hoặc đang mở phiếu. Báo giá đang soạn giữ nguyên.
+      if(r && r!=='quote-new' && !uiBusyEditing()) refreshCurrentPage();
       try{ renderSidebar(); }catch(e){}
       return true;
     }
@@ -5331,7 +5331,7 @@ function startLiveSync(){
   if(_liveSyncTimer) clearInterval(_liveSyncTimer);
   _liveSyncTimer=setInterval(()=>{
     if(document.visibilityState==='visible') softCloudSync('poll');
-  }, 2000);
+  }, 5000);
   // Realtime erp_seq + broadcast: máy khác cập nhật ngay, poll 2 giây là lưới dự phòng.
   try{
     if(sb&&!window._erpSeqChannel){
@@ -5521,13 +5521,37 @@ async function flushSheetBackup(){
 }
 
 const _saveDB=saveDB;
+let _saveLocalTimer=null;
+function flushLocalDB(){
+  if(_saveLocalTimer){ clearTimeout(_saveLocalTimer); _saveLocalTimer=null; }
+  try{ _saveDB(); }catch(e){}
+}
+function uiBusyEditing(){
+  const ov=document.getElementById('overlay');
+  if(ov&&ov.classList.contains('show')) return true;
+  if(document.getElementById('pdfOverlay')||document.getElementById('hdOverlay')) return true;
+  const a=document.activeElement;
+  if(!a||a===document.body) return false;
+  const tag=a.tagName;
+  if(tag!=='INPUT'&&tag!=='TEXTAREA'&&tag!=='SELECT') return false;
+  if(a.id==='crmQ') return false;
+  return true;
+}
+function refreshCurrentPage(){
+  if(ROUTE==='crm'&&document.getElementById('crmRows')){
+    paintCrmResults();
+    return;
+  }
+  renderPage();
+}
 saveDB=function(){
-  _saveDB();
   markDBDirty();
   _dbRev++;
   _saveNotify=true;
   scheduleSheetBackup();
-  if(SB_READY&&SB_USER) schedulePushDB(true);
+  if(_saveLocalTimer) clearTimeout(_saveLocalTimer);
+  _saveLocalTimer=setTimeout(flushLocalDB, 280);
+  if(SB_READY&&SB_USER) schedulePushDB(false);
   else if(SB_READY&&!SB_USER){
     // Đang "Chỉ local" — cảnh báo một lần mỗi phiên thao tác
     if(!window._warnedLocalOnly){
@@ -5538,6 +5562,7 @@ saveDB=function(){
 };
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='hidden'){
+    flushLocalDB();
     if(isDBDirty()&&_syncBase&&SB_READY&&SB_USER) schedulePushDB(true);
     if(SB_READY&&SB_USER) pushKdAvailNow();
   }else if(document.visibilityState==='visible'){
@@ -5547,12 +5572,14 @@ document.addEventListener('visibilitychange',()=>{
 });
 window.addEventListener('pagehide',()=>{
   persistQtDraft();
+  flushLocalDB();
   try{ flushSheetBackup(); }catch(e){}
   if(isDBDirty()&&_syncBase&&SB_READY&&SB_USER) schedulePushDB(true);
   if(SB_READY&&SB_USER) pushKdAvailNow();
 });
 window.addEventListener('beforeunload',()=>{
   persistQtDraft();
+  flushLocalDB();
   if(isDBDirty()&&_syncBase&&SB_READY&&SB_USER) schedulePushDB(true);
 });
 window.addEventListener('online',()=>{ softCloudSync('online'); scheduleSheetBackup(); });
@@ -12434,7 +12461,8 @@ function commitCrmCellEdit(td, id, field, el){
   }else return finishCrmCellEdit(td, id, field);
   crmRememberOverride(r);
   saveDB();
-  renderPage();
+  if(ROUTE==='crm'&&document.getElementById('crmRows')) paintCrmResults();
+  else renderPage();
 }
 function startCrmCellEdit(id, field, td){
   if(!td || td.classList.contains('ord-editing') || td.classList.contains('ord-ro')) return;
