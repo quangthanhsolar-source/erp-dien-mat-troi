@@ -2172,13 +2172,31 @@ function canViewOrder(q){
   if(salesHasPerm('viewAllOrders')) return true;
   return orderOwnedByMe(q);
 }
-/** CRM: Admin / Manager / Telesales xem tất cả; Nhân viên KD chỉ xem Trống + của mình. */
+/** Người phụ trách là Telesales thì khách vẫn ở pool, nhân viên KD được nhận. */
+function crmOwnerIsTelesales(owner){
+  const key=orderStaffNameKey(owner);
+  if(!key) return false;
+  const u=(DB.users||[]).find(x=>x&&orderStaffNameKey(x.name)===key);
+  if(!u) return false;
+  const role=effectiveUserRole(u);
+  return role==='telesales'||role==='lead_telesales';
+}
+/** CRM: Admin / Manager / Telesales xem tất cả. Nhân viên KD chỉ thấy Trống (để nhận) và khách của mình. */
 function canViewCrmRow(r){
   if(!ME) return false;
   const role=effectiveUserRole(ME);
   if(role==='admin'||role==='manager'||role==='telesales'||role==='lead_telesales') return true;
-  if(crmIsUnassigned(r&&r.owner)) return true;
+  if(role!=='sales'&&role!=='sales_mien_tay') return false;
+  if(crmIsUnassigned(r&&r.owner)||crmOwnerIsTelesales(r&&r.owner)) return true;
   return orderStaffNameKey(r&&r.owner)===orderStaffNameKey(ME.name);
+}
+function crmSalesClaimOwner(owner){
+  const role=effectiveUserRole(ME);
+  if(role!=='sales'&&role!=='sales_mien_tay') return {ok:true, owner:crmIsUnassigned(owner)?'':String(owner||'').trim()};
+  const next=String(owner||'').trim();
+  if(crmIsUnassigned(next)) return {ok:true, owner:''};
+  if(orderStaffNameKey(next)===orderStaffNameKey(ME&&ME.name)) return {ok:true, owner:String(ME.name||'').trim()||next};
+  return {ok:false, owner:next};
 }
 const CAT={inverter:'Biến tần',panel:'Tấm pin',battery:'Pin lưu trữ',cabinet:'Tủ điện',light:'Đèn NLMT',accessory:'Phụ kiện & Giám sát',mount:'Khung đỡ & Vật tư',cable:'Dây cáp',service:'DV & Nhân công'};
 const catList=c=>({inverter:DB.inverters,panel:DB.panels,battery:DB.batteries,cabinet:DB.cabinets,light:DB.lights,pump:DB.pumps,accessory:DB.accessories,mount:DB.mounts,cable:DB.cables,service:DB.services}[c]||[]);
@@ -11812,7 +11830,12 @@ function crmIsUnassigned(owner){
   return !s || s==='Trống' || s==='—';
 }
 function crmStaffOptions(selected){
-  const staff=crmSalesStaff();
+  let staff=crmSalesStaff();
+  const role=ME?effectiveUserRole(ME):'';
+  if(role==='sales'||role==='sales_mien_tay'){
+    const mine=orderStaffNameKey(ME&&ME.name);
+    staff=staff.filter(s=>orderStaffNameKey(s.name)===mine);
+  }
   const sel=String(selected||'').trim();
   const empty=!sel || crmIsUnassigned(sel);
   const known=!empty&&staff.some(s=>orderStaffNameKey(s.name)===orderStaffNameKey(sel));
@@ -12052,7 +12075,7 @@ function pageCrm(){
   if(crmFilter.owner && !owners.some(n=>orderStaffNameKey(n)===orderStaffNameKey(crmFilter.owner))) crmFilter.owner='';
   return `${kdFreeBoardHtml()}<div class="page-head"><div class="page-title">Khách hàng CRM</div>
     <button class="btn btn-primary" id="crmAdd">${I.plus} Thêm khách hàng</button></div>
-  <div class="page-sub" style="margin:-8px 0 16px">Telesales xem tất cả khách. Nhân viên KD chỉ thấy khách «Trống» và khách do mình phụ trách. Tên, SĐT, địa chỉ và nhu cầu tiền điện nằm trong một cột.</div>
+  <div class="page-sub" style="margin:-8px 0 16px">Telesales nhập khách và để phụ trách Trống. Nhân viên KD thấy những khách Trống để nhận về tên mình. Khi đã có người phụ trách, nhân viên KD khác không còn thấy khách đó.</div>
   <div class="stk-tabs" role="tablist" data-crm-region-tabs="1">
     <button type="button" class="stk-tab ${crmRegionTab==='mien_tay'?'':'active'}" data-crm-region="hcm" role="tab" aria-selected="${crmRegionTab!=='mien_tay'}">data HCM</button>
     <button type="button" class="stk-tab ${crmRegionTab==='mien_tay'?'active':''}" data-crm-region="mien_tay" role="tab" aria-selected="${crmRegionTab==='mien_tay'}">data Miền Tây</button>
@@ -12143,6 +12166,8 @@ function openCrmModal(row){
     return;
   }
   const regionVal=isEdit?crmRegionOf(row):crmDefaultRegionForCreate();
+  const creatorRole=effectiveUserRole(ME);
+  const lockEmptyOwner=!isEdit && (creatorRole==='telesales'||creatorRole==='lead_telesales');
   const now=new Date();
   const dateVal=String((row&&row.date)||'').slice(0,10)||now.toISOString().slice(0,10);
   const y0=Number((dateVal.match(/^(\d{4})/)||[])[1])||now.getFullYear();
@@ -12234,7 +12259,8 @@ function openCrmModal(row){
   openModal(isEdit?'Sửa khách hàng':'Thêm khách hàng',`
     <div class="row2">
       <div class="field"><label>Người phụ trách *</label>
-        <select class="sel" style="width:100%" id="crmNv">${crmStaffOptions(isEdit?(row&&row.owner):'')}</select>
+        <select class="sel" style="width:100%" id="crmNv" ${lockEmptyOwner?'disabled':''}>${crmStaffOptions(lockEmptyOwner?'':(isEdit?(row&&row.owner):''))}</select>
+        ${lockEmptyOwner?'<div style="font-size:12.5px;color:var(--muted);margin-top:6px">Để Trống. Nhân viên KD sẽ nhận khách về tên mình.</div>':''}
       </div>
       <div class="field"><label>Ngày/Tháng/Năm</label>
         <div style="display:grid;grid-template-columns:1fr 1.1fr 1.15fr;gap:8px">
@@ -12278,7 +12304,13 @@ function openCrmModal(row){
     <div class="field" style="margin:0"><label>Hình ảnh khảo sát</label><div id="crmSurveyBox">${crmSurveyEditorHtml(draftFiles)}</div></div>
   `,'Lưu',async ()=>{
     const name=$('#crmName').value.trim();
-    const owner=$('#crmNv').value.trim();
+    let owner=lockEmptyOwner?'':$('#crmNv').value.trim();
+    const claim=crmSalesClaimOwner(owner);
+    if(!claim.ok){
+      toast('Chỉ nhận khách về tên của bạn, hoặc để Trống.','bad');
+      return false;
+    }
+    owner=claim.owner;
     const prevOwner=isEdit?(row&&row.owner):'';
     if(kdAssignBlocked(owner, prevOwner)){
       toast(owner+' đang Bận, không chuyển data được. Chỉ chỉ định nhân viên KD đang Rảnh.','bad');
@@ -12381,11 +12413,16 @@ function commitCrmCellEdit(td, id, field, el){
   if(!canEditCrmRow(r)) return finishCrmCellEdit(td, id, field);
   const v=String(el.value||'').trim();
   if(field==='owner'){
-    if(kdAssignBlocked(v, r.owner)){
-      toast(v+' đang Bận, không chuyển data được. Chỉ chỉ định nhân viên KD đang Rảnh.','bad');
+    const claim=crmSalesClaimOwner(v);
+    if(!claim.ok){
+      toast('Chỉ nhận khách về tên của bạn, hoặc để Trống.','bad');
       return finishCrmCellEdit(td, id, field);
     }
-    r.owner=crmIsUnassigned(v)?'':v;
+    if(kdAssignBlocked(claim.owner, r.owner)){
+      toast(claim.owner+' đang Bận, không chuyển data được. Chỉ chỉ định nhân viên KD đang Rảnh.','bad');
+      return finishCrmCellEdit(td, id, field);
+    }
+    r.owner=claim.owner;
   }else if(field==='source'){
     if(!CRM_SOURCE.includes(v)){ toast('Chọn nguồn','bad'); return finishCrmCellEdit(td, id, field); }
     r.source=v;
