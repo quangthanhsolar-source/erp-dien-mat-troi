@@ -12193,8 +12193,6 @@ function openCrmModal(row){
     return;
   }
   const regionVal=isEdit?crmRegionOf(row):crmDefaultRegionForCreate();
-  const creatorRole=effectiveUserRole(ME);
-  const lockEmptyOwner=!isEdit && (creatorRole==='telesales'||creatorRole==='lead_telesales');
   const now=new Date();
   const dateVal=String((row&&row.date)||'').slice(0,10)||now.toISOString().slice(0,10);
   const y0=Number((dateVal.match(/^(\d{4})/)||[])[1])||now.getFullYear();
@@ -12286,8 +12284,8 @@ function openCrmModal(row){
   openModal(isEdit?'Sửa khách hàng':'Thêm khách hàng',`
     <div class="row2">
       <div class="field"><label>Người phụ trách *</label>
-        <select class="sel" style="width:100%" id="crmNv" ${lockEmptyOwner?'disabled':''}>${crmStaffOptions(lockEmptyOwner?'':(isEdit?(row&&row.owner):''))}</select>
-        ${lockEmptyOwner?'<div style="font-size:12.5px;color:var(--muted);margin-top:6px">Để Trống. Nhân viên KD sẽ nhận khách về tên mình.</div>':''}
+        <select class="sel" style="width:100%" id="crmNv">${crmStaffOptions(isEdit?(row&&row.owner):'')}</select>
+        <div style="font-size:12.5px;color:var(--muted);margin-top:6px">Để Trống để nhân viên KD tự nhận, hoặc chọn tên để chỉ định.</div>
       </div>
       <div class="field"><label>Ngày/Tháng/Năm</label>
         <div style="display:grid;grid-template-columns:1fr 1.1fr 1.15fr;gap:8px">
@@ -12331,7 +12329,7 @@ function openCrmModal(row){
     <div class="field" style="margin:0"><label>Hình ảnh khảo sát</label><div id="crmSurveyBox">${crmSurveyEditorHtml(draftFiles)}</div></div>
   `,'Lưu',async ()=>{
     const name=$('#crmName').value.trim();
-    let owner=lockEmptyOwner?'':$('#crmNv').value.trim();
+    let owner=$('#crmNv').value.trim();
     const claim=crmSalesClaimOwner(owner);
     if(!claim.ok){
       toast('Chỉ nhận khách về tên của bạn, hoặc để Trống.','bad');
