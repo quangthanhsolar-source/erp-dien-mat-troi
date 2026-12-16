@@ -12161,14 +12161,21 @@ function normalizeCrmPhone(phone){
   let d=String(phone||'').replace(/\D/g,'');
   if(!d) return '';
   if(d.startsWith('84') && d.length>=11) d='0'+d.slice(2);
+  if(d.length===9 && /^[3-9]/.test(d)) d='0'+d;
   return d;
+}
+function crmPhoneMatchKeys(phone){
+  const keys=new Set();
+  const d=normalizeCrmPhone(phone);
+  if(!d||d.length<9||d.length>12) return keys;
+  keys.add(d);
+  if(d.length===10 && d.startsWith('0')) keys.add(d.slice(1));
+  if(d.length>=9) keys.add(d.slice(-9));
+  return keys;
 }
 function crmPhoneKeys(row){
   const keys=new Set();
-  const add=v=>{
-    const k=normalizeCrmPhone(v);
-    if(k&&k.length>=9&&k.length<=12) keys.add(k);
-  };
+  const add=v=>{ crmPhoneMatchKeys(v).forEach(k=>keys.add(k)); };
   add(row&&row.phone);
   const blob=[row&&row.phone,row&&row.name,row&&row.note,row&&row.address,row&&row.demand].filter(Boolean).join('\n');
   const re=/(?:\+?84|0)\d[\d.\-\s]{7,16}\d/g;
@@ -12177,14 +12184,21 @@ function crmPhoneKeys(row){
   return keys;
 }
 function findCrmByPhone(phone, excludeId){
-  const key=normalizeCrmPhone(phone);
-  if(!key||key.length<9) return null;
+  const keys=crmPhoneMatchKeys(phone);
+  if(!keys.size) return null;
   return (DB.crm||[]).find(x=>{
     if(!x) return false;
     if(excludeId!=null && String(x.id)===String(excludeId)) return false;
-    if(crmPhoneKeys(x).has(key)) return true;
-    return normalizeCrmPhone(x.phone)===key;
+    const theirs=crmPhoneKeys(x);
+    for(const k of keys){ if(theirs.has(k)) return true; }
+    return false;
   })||null;
+}
+function crmPhoneDupMessage(dup){
+  const who=dup&&dup.name?dup.name:'không tên';
+  const when=dup&&dup.date?(' ngày '+crmDateLabel(dup.date)):'';
+  const own=dup&&dup.owner&&!crmIsUnassigned(dup.owner)?(' — phụ trách '+dup.owner):'';
+  return 'Số điện thoại này đã có ở khách «'+who+'»'+when+own+'. Một số chỉ dùng cho một khách.';
 }
 function openCrmModal(row){
   const isEdit=!!row;
@@ -12321,7 +12335,7 @@ function openCrmModal(row){
     </div>
     <div class="field"><label>Tên *</label><input class="inp" id="crmName" value="${esc((row&&row.name)||'')}"></div>
     <div class="row2">
-      <div class="field"><label>SĐT</label><input class="inp mono" id="crmPhone" value="${esc((row&&row.phone)||'')}"></div>
+      <div class="field"><label>SĐT</label><input class="inp mono" id="crmPhone" value="${esc((row&&row.phone)||'')}"><div id="crmPhoneErr" style="display:none;margin-top:6px;color:#b42318;font-size:13px;font-weight:700;line-height:1.4"></div></div>
       <div class="field"><label>Địa chỉ</label><input class="inp" id="crmAddr" value="${esc((row&&row.address)||'')}"></div>
     </div>
     <div class="field"><label>Nhu cầu tiền điện</label><textarea class="inp" id="crmDemand" rows="3" placeholder="Ví dụ: 3.500.000 hoặc 3,5 triệu/tháng, chạy 2hp">${esc(crmDemandShown(row&&row.demand))}</textarea></div>
@@ -12352,15 +12366,16 @@ function openCrmModal(row){
     dd=Math.min(dd, daysInMonth(yy,mm));
     const date=`${yy}-${String(mm).padStart(2,'0')}-${String(dd).padStart(2,'0')}`;
     const phone=$('#crmPhone').value.trim();
+    const phoneErr=$('#crmPhoneErr');
+    if(phoneErr){ phoneErr.style.display='none'; phoneErr.textContent=''; }
     if(phone){
       const dup=findCrmByPhone(phone, isEdit?row.id:null);
       if(dup){
-        const lock=crmRoleRegionLock();
-        const hidden=!!lock&&crmRegionOf(dup)!==lock;
-        toast(hidden
-          ?'SĐT đã có trong hệ thống. Giữ thông tin khách cũ, không thêm khách mới.'
-          :('SĐT trùng với khách «'+(dup.name||'không tên')+'». Giữ thông tin khách cũ, không thêm khách mới.'),
-        'bad');
+        const msg=crmPhoneDupMessage(dup);
+        if(phoneErr){ phoneErr.textContent=msg; phoneErr.style.display='block'; }
+        const phoneEl=$('#crmPhone');
+        if(phoneEl){ try{ phoneEl.focus(); }catch(e){} }
+        toast(msg,'bad',7000);
         return false;
       }
     }
@@ -12409,6 +12424,11 @@ function openCrmModal(row){
     saveDB();renderPage();return true;
   },{w:680, keepTop:true});
   bindDraftSurveyUi();
+  const phoneInput=$('#crmPhone');
+  if(phoneInput) phoneInput.addEventListener('input', ()=>{
+    const err=$('#crmPhoneErr');
+    if(err){ err.style.display='none'; err.textContent=''; }
+  });
   const syncDay=()=>{
     const y=Number(($('#crmYear')||{}).value)||y0;
     const m=Number(($('#crmMonthNum')||{}).value)||m0;
