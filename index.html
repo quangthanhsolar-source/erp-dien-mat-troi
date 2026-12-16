@@ -10919,13 +10919,29 @@ let crmRegionTab='hcm';
 let crmStatsOpen=true;
 let crmPage=1;
 const CRM_PAGE_SIZE=50;
+function crmDateKey(raw){
+  const s=String(raw||'').trim();
+  let m=s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if(m) return {y:m[1], m:m[2], d:m[3]};
+  m=s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/);
+  if(m) return {y:m[3], m:String(m[2]).padStart(2,'0'), d:String(m[1]).padStart(2,'0')};
+  return {y:'', m:'', d:''};
+}
 function crmDateLabel(d){
-  const m=String(d||'').slice(0,10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  return m?m[3]+'/'+m[2]+'/'+m[1]:'—';
+  const k=crmDateKey(d);
+  return k.y?k.d+'/'+k.m+'/'+k.y:'—';
 }
 function crmMonthLabel(d){
-  const m=String(d||'').slice(0,7).match(/^(\d{4})-(\d{2})$/);
-  return m?('Tháng '+Number(m[2])+'/'+m[1]):'—';
+  const k=crmDateKey(d);
+  return k.y&&k.m?('Tháng '+Number(k.m)+'/'+k.y):'—';
+}
+/** Ô tìm là một số điện thoại (kể cả có cách, chấm, +84). */
+function crmSearchPhoneDigits(q){
+  const raw=String(q||'').trim();
+  if(!raw||/[a-zA-ZÀ-ỹ]/.test(raw)) return '';
+  const d=raw.replace(/\D/g,'');
+  if(d.length<8||d.length>13) return '';
+  return d;
 }
 function crmDemandStripRegion(raw){
   return String(raw==null?'':raw).replace(/\u2063(?:mien_tay|hcm)\s*$/,'');
@@ -11941,22 +11957,72 @@ function crmDefaultRegionForCreate(){
   if(role==='sales') return 'hcm';
   return crmRegionTab==='mien_tay'?'mien_tay':'hcm';
 }
+function crmPhoneHit(r, digits){
+  if(!r||!digits) return false;
+  const want=crmPhoneMatchKeys(digits);
+  if(want.size){
+    const theirs=crmPhoneKeys(r);
+    for(const k of want){ if(theirs.has(k)) return true; }
+  }
+  const norm=normalizeCrmPhone(digits);
+  const tail=norm.length>=9?norm.slice(-9):'';
+  const hay=[r.phone,r.name,r.note,r.address].map(v=>String(v||'').replace(/\D/g,'')).join(' ');
+  if(norm && hay.includes(norm)) return true;
+  return !!(tail && hay.includes(tail));
+}
+function crmPhoneHiddenCount(digits){
+  if(!digits) return 0;
+  const lock=crmRoleRegionLock();
+  let n=0;
+  (DB.crm||[]).forEach(r=>{
+    if(!r||canViewCrmRow(r)) return;
+    if(lock && crmRegionOf(r)!==lock) return;
+    if(crmPhoneHit(r, digits)) n++;
+  });
+  return n;
+}
+function crmSearchNotice(){
+  const digits=crmSearchPhoneDigits(crmFilter.q);
+  if(!digits){
+    if(!crmActiveRegion()){
+      const lock=crmRoleRegionLock();
+      const name=lock==='mien_tay'?'Miền Tây':'HCM';
+      return 'Tài khoản này chỉ xem data '+name+'. Khách không bị xóa — mở đúng tab khu vực.';
+    }
+    return '';
+  }
+  const label=normalizeCrmPhone(digits)||digits;
+  const visible=crmFiltered().length;
+  const scope=crmRoleRegionLock()?' trong khu vực của bạn':' ở cả HCM và Miền Tây';
+  if(visible) return 'Đang hiện '+visible+' khách có số '+label+'. Tìm trên mọi năm, mọi tháng'+scope+', không phụ thuộc bộ lọc đang chọn.';
+  if(crmPhoneHiddenCount(digits)) return 'Số '+label+' vẫn còn trong CRM nhưng đã có người phụ trách. Nhân viên KD khác không xem được khách đó. Dữ liệu không bị xóa.';
+  return 'Không thấy số '+label+' trong CRM. Đã tìm mọi năm, mọi tháng'+scope+'.';
+}
 function crmFiltered(){
   const region=crmActiveRegion();
-  if(!region) return [];
   const q=String(crmFilter.q||'').trim().toLowerCase();
+  const phoneDigits=crmSearchPhoneDigits(crmFilter.q);
+  const lock=crmRoleRegionLock();
+  if(!phoneDigits && !region) return [];
   return (DB.crm||[]).filter(r=>{
-    if(!r||crmRegionOf(r)!==region) return false;
-    if(!canViewCrmRow(r)) return false;
-    const d=String(r.date||'');
-    if(crmFilter.y && d.slice(0,4)!==crmFilter.y) return false;
-    if(crmFilter.m && d.slice(5,7)!==crmFilter.m) return false;
+    if(!r||!canViewCrmRow(r)) return false;
+    const rowRegion=crmRegionOf(r);
+    if(phoneDigits){
+      if(lock && rowRegion!==lock) return false;
+      return crmPhoneHit(r, phoneDigits);
+    }
+    if(rowRegion!==region) return false;
+    const dk=crmDateKey(r.date);
+    if(crmFilter.y && dk.y!==crmFilter.y) return false;
+    if(crmFilter.m && dk.m!==crmFilter.m) return false;
     if(crmFilter.owner && orderStaffNameKey(r.owner)!==orderStaffNameKey(crmFilter.owner)) return false;
     if(crmFilter.source && r.source!==crmFilter.source) return false;
     if(crmFilter.status && r.status!==crmFilter.status) return false;
     if(q){
-      const blob=[r.name,r.phone,r.address,r.demand,r.owner,r.source,r.status,r.note].join(' ').toLowerCase();
-      if(!blob.includes(q)) return false;
+      const blob=[r.name,r.phone,r.address,crmDemandShown(r.demand),r.owner,r.source,r.status,r.note].join(' ').toLowerCase();
+      const qDigits=q.replace(/\D/g,'');
+      const phoneDigitsRow=String(r.phone||'').replace(/\D/g,'');
+      if(!blob.includes(q) && !(qDigits.length>=4 && phoneDigitsRow.includes(qDigits))) return false;
     }
     return true;
   }).sort((a,b)=>{
@@ -11970,7 +12036,8 @@ function crmStats(rows){
   const map=new Map();
   rows.forEach(r=>{
     const owner=crmIsUnassigned(r.owner)?'Trống':String(r.owner||'').trim();
-    const month=String(r.date||'').slice(0,7);
+    const dk=crmDateKey(r.date);
+    const month=dk.y&&dk.m?dk.y+'-'+dk.m:'';
     const key=orderStaffNameKey(owner)+'|'+month;
     if(!map.has(key)) map.set(key,{owner,month,n:0,survey:0});
     const g=map.get(key);
@@ -12034,7 +12101,7 @@ function crmDataRowsHtml(pageRows){
       <td${edAttr('owner')}>${crmIsUnassigned(r.owner)?'<span style="color:var(--muted)">Trống</span>':`<b>${esc(r.owner)}</b>`}</td>
       <td class="mono" style="white-space:nowrap">${esc(crmDateLabel(r.date))}</td>
       <td${edAttr('source')}>${r.source?`<span class="pill p-gray">${esc(r.source)}</span>`:'<span style="color:var(--muted)">—</span>'}</td>
-      <td${infoAttr}><div class="crm-info">${esc(crmInfoText(r))}</div></td>
+      <td${infoAttr}><div class="crm-info">${esc(crmInfoText(r))}${crmSearchPhoneDigits(crmFilter.q)&&crmRegionOf(r)!==(crmRegionTab==='mien_tay'?'mien_tay':'hcm')?`\n${crmRegionOf(r)==='mien_tay'?'data Miền Tây':'data HCM'}`:''}</div></td>
       <td${edAttr('status')}>${r.status&&r.status!=='Trống'?`<span class="pill ${crmStatusClass(r.status)}">${esc(r.status)}</span>`:'<span style="color:var(--muted)">Trống</span>'}</td>
       <td${edAttr('note','crm-note-cell')}><div class="ord-note">${r.note?esc(r.note):'<span style="color:var(--muted)">—</span>'}</div></td>
       <td>${crmSurveyCellHtml(r, canEd)}</td>
@@ -12045,7 +12112,7 @@ function crmDataRowsHtml(pageRows){
         ${!canEd&&!canDel?'<span style="color:var(--muted);font-size:11px">Chỉ xem</span>':''}
       </div></td>
     </tr>`;
-    }).join(''):'<tr><td colspan="9" class="empty">Chưa có khách hàng. Bấm “Thêm khách hàng”.</td></tr>';
+    }).join(''):`<tr><td colspan="9" class="empty">${esc(crmSearchNotice()||'Chưa có khách hàng. Bấm “Thêm khách hàng”.')}</td></tr>`;
 }
 function crmPagerHtml(st){
   if(st.pageCount<=1) return '';
@@ -12085,10 +12152,14 @@ function paintCrmResults(){
   if(tb) tb.innerHTML=crmDataRowsHtml(st.pageRows);
   const pager=$('#crmPagerMount');
   if(pager) pager.innerHTML=crmPagerHtml(st);
+  const hintEl=$('#crmSearchHint');
+  if(hintEl) hintEl.textContent=crmSearchNotice();
   bindCrmResultActions();
 }
 function pageCrm(){
   if(!Array.isArray(DB.crm)) DB.crm=[];
+  const lock=crmRoleRegionLock();
+  if(lock) crmRegionTab=lock;
   const st=crmListState();
   const rows=st.rows, stats=st.stats, surveyed=st.surveyed, pageRows=st.pageRows;
   const yearSource=(DB.crm||[]).filter(r=>{
@@ -12096,7 +12167,7 @@ function pageCrm(){
     if(lock&&crmRegionOf(r)!==lock) return false;
     return canViewCrmRow(r);
   });
-  const years=[...new Set(yearSource.map(r=>String(r.date||'').slice(0,4)).filter(y=>/^\d{4}$/.test(y)))].sort((a,b)=>b-a);
+  const years=[...new Set(yearSource.map(r=>crmDateKey(r.date).y).filter(y=>/^\d{4}$/.test(y)))].sort((a,b)=>b-a);
   if(crmFilter.y&&!years.includes(crmFilter.y)) years.unshift(crmFilter.y);
   const owners=crmOwnerNames();
   if(crmFilter.owner && !owners.some(n=>orderStaffNameKey(n)===orderStaffNameKey(crmFilter.owner))) crmFilter.owner='';
@@ -12141,6 +12212,7 @@ function pageCrm(){
       ${CRM_STATUS.map(s=>`<option value="${esc(s)}" ${crmFilter.status===s?'selected':''}>${esc(s)}</option>`).join('')}</select>
     <div class="search">${I.search}<input class="inp" id="crmQ" type="text" inputmode="text" enterkeyhint="done" placeholder="Tìm tên, SĐT, địa chỉ..." value="${esc(crmFilter.q)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></div>
   </div>
+  <div id="crmSearchHint" class="page-sub" style="margin:8px 0 0;color:#8a5a00;font-weight:700">${esc(crmSearchNotice())}</div>
   <div class="tbl-card"><div class="tbl-wrap"><table class="ord-tbl">
     <thead><tr>
       <th>Người phụ trách</th>
