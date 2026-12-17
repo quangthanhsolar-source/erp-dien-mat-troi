@@ -2074,12 +2074,15 @@ function canMutateOrderData(){ return isAdmin(); }
 function canDeleteCrmData(){ return isAdmin(); }
 /** @deprecated dùng canDeleteCrmData / canEditCrmRow */
 function canMutateCrmData(){ return canDeleteCrmData(); }
-/** CRM: Admin sửa tất cả; NV KD / Telesales sửa khách mình được xem (KD: Trống + của mình; Telesales: tất cả). */
+/** CRM: Admin và Telesales sửa tất cả. NV KD sửa khách Trống, khách telesale giữ, hoặc khách của mình. */
 function canEditCrmRow(r){
   if(!ME || !r) return false;
   if(isAdmin()) return true;
   if(!isSalesRole()) return false;
-  return canViewCrmRow(r);
+  const role=effectiveUserRole(ME);
+  if(role==='telesales'||role==='lead_telesales') return true;
+  if(role!=='sales'&&role!=='sales_mien_tay') return false;
+  return crmKdCanEditRow(r);
 }
 function canManageUsers(){
   if(!ME) return false;
@@ -2181,14 +2184,17 @@ function crmOwnerIsTelesales(owner){
   const role=effectiveUserRole(u);
   return role==='telesales'||role==='lead_telesales';
 }
-/** CRM: Admin / Manager / Telesales xem tất cả. Nhân viên KD chỉ thấy Trống (để nhận) và khách của mình. */
+/** KD được sửa khách Trống, khách telesale đang giữ, hoặc khách của chính mình. Xem thì không giấu. */
+function crmKdCanEditRow(r){
+  if(crmIsUnassigned(r&&r.owner)||crmOwnerIsTelesales(r&&r.owner)) return true;
+  return orderStaffNameKey(r&&r.owner)===orderStaffNameKey(ME&&ME.name);
+}
+/** CRM: Admin, Manager, Telesales và nhân viên KD đều thấy mọi khách. Không giấu vì đã có người phụ trách. */
 function canViewCrmRow(r){
-  if(!ME) return false;
+  if(!ME||!r) return false;
   const role=effectiveUserRole(ME);
   if(role==='admin'||role==='manager'||role==='telesales'||role==='lead_telesales') return true;
-  if(role!=='sales'&&role!=='sales_mien_tay') return false;
-  if(crmIsUnassigned(r&&r.owner)||crmOwnerIsTelesales(r&&r.owner)) return true;
-  return orderStaffNameKey(r&&r.owner)===orderStaffNameKey(ME.name);
+  return role==='sales'||role==='sales_mien_tay';
 }
 function crmSalesClaimOwner(owner){
   const role=effectiveUserRole(ME);
@@ -6109,7 +6115,7 @@ function go(r, opt){
   if(r==='dev-pump') r='dev-inverter';
   if(r==='trans') r='trans-in';
   if(!routeAllowed(r)) r=defaultRouteForRole();
-  // Bấm tab CRM: luôn mở đúng tháng hiện tại theo lịch Việt Nam. Đổi dropdown sau đó không bị kéo lại.
+  // Vào CRM thì hiện mọi tháng. Không kéo về tháng hiện tại — khách telesale vừa nhập dễ bị khuất.
   if(r==='crm') crmSnapVnMonthFilter();
   ROUTE=r;
   devSelected.clear();userSelected.clear();
@@ -10908,14 +10914,13 @@ function crmVnMonth(){
   return crmVnCalendar().m;
 }
 function crmSnapVnMonthFilter(){
-  const cal=crmVnCalendar();
-  crmFilter.y=cal.y;
-  crmFilter.m=cal.m;
+  crmFilter.y='';
+  crmFilter.m='';
   crmPage=1;
 }
-const _crmVn0=crmVnCalendar();
-let crmFilter={q:'',y:_crmVn0.y,m:_crmVn0.m,owner:'',source:'',status:''};
+let crmFilter={q:'',y:'',m:'',owner:'',source:'',status:''};
 let crmRegionTab='hcm';
+let crmRegionTabReady=false;
 let crmStatsOpen=true;
 let crmPage=1;
 const CRM_PAGE_SIZE=50;
@@ -11910,21 +11915,39 @@ function crmStaffHomeRegion(owner){
   if(!u) return '';
   return effectiveUserRole(u)==='sales_mien_tay'?'mien_tay':'';
 }
+function crmFold(s){
+  return String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d');
+}
+const CRM_MIEN_TAY_MARKERS=['an giang','can tho','dong thap','kien giang','hau giang','soc trang','bac lieu','ca mau','vinh long','tra vinh','ben tre','tien giang','long an','mien tay','dbscl'];
+function crmTextLooksMienTay(r){
+  if(!r) return false;
+  const fold=crmFold([r.address,r.note,r.name,crmDemandStripRegion(r.demand)].filter(Boolean).join(' | '));
+  if(!fold.trim()) return false;
+  return CRM_MIEN_TAY_MARKERS.some(p=>fold.includes(p));
+}
 function crmKnownRegion(r){
   if(!r) return '';
   const tagged=crmDemandRegion(r.demand);
-  if(tagged) return tagged;
+  if(tagged==='mien_tay'||r.region==='mien_tay') return 'mien_tay';
   const rec=r.id!=null?crmRegionMap()[String(r.id)]:null;
-  if(rec){
-    const explicit=(typeof rec==='object'?rec.region:rec)==='mien_tay'?'mien_tay':'hcm';
-    const stamped=typeof rec==='object'&&Number(rec.updatedAt)>0;
-    if(stamped||explicit==='mien_tay') return explicit;
-  }
-  if(r.region==='mien_tay') return 'mien_tay';
+  const recRegion=rec?((typeof rec==='object'?rec.region:rec)==='mien_tay'?'mien_tay':'hcm'):'';
+  if(recRegion==='mien_tay') return 'mien_tay';
+  if(crmTextLooksMienTay(r)) return 'mien_tay';
   const home=crmStaffHomeRegion(r.owner);
   if(home) return home;
-  if(r.region==='hcm') return 'hcm';
+  if(tagged==='hcm'||recRegion==='hcm'||r.region==='hcm') return 'hcm';
   return '';
+}
+function crmRowOnRegionTab(r, tab){
+  const known=crmKnownRegion(r);
+  if(!known) return true;
+  return known===tab;
+}
+function crmEnsureRegionTab(){
+  if(crmRegionTabReady) return;
+  crmRegionTabReady=true;
+  const role=ME?effectiveUserRole(ME):'';
+  if(role==='sales_mien_tay') crmRegionTab='mien_tay';
 }
 function crmApplyRegionsToDB(){
   let n=0;
@@ -11939,17 +11962,8 @@ function crmApplyRegionsToDB(){
 function crmRegionOf(r){
   return crmKnownRegion(r)||'hcm';
 }
-function crmRoleRegionLock(){
-  const role=effectiveUserRole(ME);
-  if(role==='sales') return 'hcm';
-  if(role==='sales_mien_tay') return 'mien_tay';
-  return '';
-}
 function crmActiveRegion(){
-  const tab=crmRegionTab==='mien_tay'?'mien_tay':'hcm';
-  const lock=crmRoleRegionLock();
-  if(lock&&tab!==lock) return '';
-  return lock||tab;
+  return crmRegionTab==='mien_tay'?'mien_tay':'hcm';
 }
 function crmDefaultRegionForCreate(){
   const role=effectiveUserRole(ME);
@@ -11972,49 +11986,35 @@ function crmPhoneHit(r, digits){
 }
 function crmPhoneHiddenCount(digits){
   if(!digits) return 0;
-  const lock=crmRoleRegionLock();
   let n=0;
   (DB.crm||[]).forEach(r=>{
     if(!r||canViewCrmRow(r)) return;
-    if(lock && crmRegionOf(r)!==lock) return;
     if(crmPhoneHit(r, digits)) n++;
   });
   return n;
 }
 function crmSearchNotice(){
   const digits=crmSearchPhoneDigits(crmFilter.q);
-  if(!digits){
-    if(!crmActiveRegion()){
-      const lock=crmRoleRegionLock();
-      const name=lock==='mien_tay'?'Miền Tây':'HCM';
-      return 'Tài khoản này chỉ xem data '+name+'. Khách không bị xóa — mở đúng tab khu vực.';
-    }
-    return '';
-  }
+  if(!digits) return '';
   const label=normalizeCrmPhone(digits)||digits;
   const visible=crmFiltered().length;
-  const scope=crmRoleRegionLock()?' trong khu vực của bạn':' ở cả HCM và Miền Tây';
-  if(visible) return 'Đang hiện '+visible+' khách có số '+label+'. Tìm trên mọi năm, mọi tháng'+scope+', không phụ thuộc bộ lọc đang chọn.';
-  if(crmPhoneHiddenCount(digits)) return 'Số '+label+' vẫn còn trong CRM nhưng đã có người phụ trách. Nhân viên KD khác không xem được khách đó. Dữ liệu không bị xóa.';
-  return 'Không thấy số '+label+' trong CRM. Đã tìm mọi năm, mọi tháng'+scope+'.';
+  if(visible) return 'Đang hiện '+visible+' khách có số '+label+'. Tìm trên mọi năm, mọi tháng, cả HCM và Miền Tây.';
+  if(crmPhoneHiddenCount(digits)) return 'Số '+label+' vẫn còn trong CRM. Dữ liệu không bị xóa.';
+  return 'Không thấy số '+label+' trong CRM. Đã tìm mọi năm, mọi tháng, cả HCM và Miền Tây.';
 }
 function crmFiltered(){
   const region=crmActiveRegion();
   const q=String(crmFilter.q||'').trim().toLowerCase();
   const phoneDigits=crmSearchPhoneDigits(crmFilter.q);
-  const lock=crmRoleRegionLock();
-  if(!phoneDigits && !region) return [];
   return (DB.crm||[]).filter(r=>{
     if(!r||!canViewCrmRow(r)) return false;
-    const rowRegion=crmRegionOf(r);
-    if(phoneDigits){
-      if(lock && rowRegion!==lock) return false;
-      return crmPhoneHit(r, phoneDigits);
-    }
-    if(rowRegion!==region) return false;
+    if(phoneDigits) return crmPhoneHit(r, phoneDigits);
+    if(!crmRowOnRegionTab(r, region)) return false;
     const dk=crmDateKey(r.date);
-    if(crmFilter.y && dk.y!==crmFilter.y) return false;
-    if(crmFilter.m && dk.m!==crmFilter.m) return false;
+    if(dk.y){
+      if(crmFilter.y && dk.y!==crmFilter.y) return false;
+      if(crmFilter.m && dk.m!==crmFilter.m) return false;
+    }
     if(crmFilter.owner && orderStaffNameKey(r.owner)!==orderStaffNameKey(crmFilter.owner)) return false;
     if(crmFilter.source && r.source!==crmFilter.source) return false;
     if(crmFilter.status && r.status!==crmFilter.status) return false;
@@ -12158,22 +12158,17 @@ function paintCrmResults(){
 }
 function pageCrm(){
   if(!Array.isArray(DB.crm)) DB.crm=[];
-  const lock=crmRoleRegionLock();
-  if(lock) crmRegionTab=lock;
+  crmEnsureRegionTab();
   const st=crmListState();
   const rows=st.rows, stats=st.stats, surveyed=st.surveyed, pageRows=st.pageRows;
-  const yearSource=(DB.crm||[]).filter(r=>{
-    const lock=crmRoleRegionLock();
-    if(lock&&crmRegionOf(r)!==lock) return false;
-    return canViewCrmRow(r);
-  });
+  const yearSource=(DB.crm||[]).filter(r=>r&&canViewCrmRow(r)&&crmRowOnRegionTab(r, crmActiveRegion()));
   const years=[...new Set(yearSource.map(r=>crmDateKey(r.date).y).filter(y=>/^\d{4}$/.test(y)))].sort((a,b)=>b-a);
   if(crmFilter.y&&!years.includes(crmFilter.y)) years.unshift(crmFilter.y);
   const owners=crmOwnerNames();
   if(crmFilter.owner && !owners.some(n=>orderStaffNameKey(n)===orderStaffNameKey(crmFilter.owner))) crmFilter.owner='';
   return `${kdFreeBoardHtml()}<div class="page-head"><div class="page-title">Khách hàng CRM</div>
     <button class="btn btn-primary" id="crmAdd">${I.plus} Thêm khách hàng</button></div>
-  <div class="page-sub" style="margin:-8px 0 16px">Telesales nhập khách và để phụ trách Trống. Nhân viên KD thấy những khách Trống để nhận về tên mình. Khi đã có người phụ trách, nhân viên KD khác không còn thấy khách đó.</div>
+  <div class="page-sub" style="margin:-8px 0 16px">Telesales nhập khách. Nhân viên KD thấy hết data của tab đang chọn, kể cả khách đã có người phụ trách. Mở CRM là thấy mọi tháng, không bị lọc mất.</div>
   <div class="stk-tabs" role="tablist" data-crm-region-tabs="1">
     <button type="button" class="stk-tab ${crmRegionTab==='mien_tay'?'':'active'}" data-crm-region="hcm" role="tab" aria-selected="${crmRegionTab!=='mien_tay'}">data HCM</button>
     <button type="button" class="stk-tab ${crmRegionTab==='mien_tay'?'active':''}" data-crm-region="mien_tay" role="tab" aria-selected="${crmRegionTab==='mien_tay'}">data Miền Tây</button>
