@@ -2273,9 +2273,7 @@ function crmKdCanEditRow(r){
 /** CRM: Admin, Manager, Telesales và nhân viên KD đều thấy mọi khách. Không giấu vì đã có người phụ trách. */
 function canViewCrmRow(r){
   if(!ME||!r) return false;
-  const role=effectiveUserRole(ME);
-  if(role==='admin'||role==='manager'||role==='telesales'||role==='lead_telesales') return true;
-  return role==='sales'||role==='sales_mien_tay';
+  return true;
 }
 function crmSalesClaimOwner(owner){
   const role=effectiveUserRole(ME);
@@ -4632,6 +4630,56 @@ function reconcileLocalQuotes(bundle){
   return n;
 }
 let _quoteAheadRunning=false;
+let _crmAheadRunning=false;
+async function pushLocalCrmAhead(){
+  if(_crmAheadRunning||!sb||!SB_USER) return 0;
+  _crmAheadRunning=true;
+  try{
+    const res=await sbSelectAll('crm_leads','id,phone');
+    if(!res||res.error) return 0;
+    const cloudIds=new Set();
+    const cloudPhones=new Set();
+    (res.data||[]).forEach(r=>{
+      if(!r) return;
+      if(r.id!=null) cloudIds.add(String(r.id));
+      crmPhoneMatchKeys(r.phone).forEach(k=>cloudPhones.add(k));
+    });
+    const gone=new Set((DB.deletedCrmIds||[]).map(Number));
+    const nowIso=new Date().toISOString();
+    const rows=[];
+    (DB.crm||[]).forEach(r=>{
+      if(!r||r.id==null||gone.has(Number(r.id))) return;
+      const id=String(r.id);
+      let phoneOnCloud=false;
+      crmPhoneKeys(r).forEach(k=>{ if(cloudPhones.has(k)) phoneOnCloud=true; });
+      const missingId=!cloudIds.has(id);
+      if(!missingId && (phoneOnCloud||!String(r.phone||'').trim())) return;
+      const known=typeof crmKnownRegion==='function'?crmKnownRegion(r):'';
+      rows.push({
+        id:Number(r.id),
+        name:r.name||'',
+        phone:r.phone||null,
+        address:r.address||null,
+        demand:known?crmDemandPack(r.demand, known)||null:(crmDemandStripRegion(r.demand)||null),
+        owner:r.owner||null,
+        lead_date:r.date||null,
+        source:r.source||null,
+        status:r.status||null,
+        note:r.note||null,
+        updated_at:nowIso
+      });
+    });
+    if(!rows.length) return 0;
+    await sbUpsertThenPrune('crm_leads',rows,'id',{noPrune:true});
+    toast('Đã đẩy '+rows.length+' khách CRM lên máy chủ. Máy khác tải lại để thấy số điện thoại.','ok',6000);
+    return rows.length;
+  }catch(e){
+    console.warn('pushLocalCrmAhead', e);
+    return 0;
+  }finally{
+    _crmAheadRunning=false;
+  }
+}
 async function pushLocalQuotesAhead(){
   if(_quoteAheadRunning||!sb||!SB_USER) return 0;
   _quoteAheadRunning=true;
@@ -12361,9 +12409,10 @@ function crmSearchNotice(){
   if(!digits) return '';
   const label=normalizeCrmPhone(digits)||digits;
   const visible=crmFiltered().length;
+  const onThisDevice=(DB.crm||[]).filter(r=>r&&r.id!=null).length;
   if(visible) return 'Đang hiện '+visible+' khách có số '+label+'. Tìm trên mọi năm, mọi tháng, cả HCM và Miền Tây.';
   if(crmPhoneHiddenCount(digits)) return 'Số '+label+' vẫn còn trong CRM. Dữ liệu không bị xóa.';
-  return 'Không thấy số '+label+' trong CRM. Đã tìm mọi năm, mọi tháng, cả HCM và Miền Tây.';
+  return 'Không thấy số '+label+' trong '+onThisDevice+' khách trên máy này. Đã tìm mọi năm, mọi tháng, cả HCM và Miền Tây. Máy nào còn số này thì mở CRM để đẩy lên máy chủ.';
 }
 function crmFiltered(){
   const region=crmActiveRegion();
@@ -12522,6 +12571,7 @@ function paintCrmResults(){
 function pageCrm(){
   if(!Array.isArray(DB.crm)) DB.crm=[];
   crmEnsureRegionTab();
+  try{ pushLocalCrmAhead(); }catch(e){ console.warn('crm ahead', e); }
   const st=crmListState();
   const rows=st.rows, stats=st.stats, surveyed=st.surveyed, pageRows=st.pageRows;
   const yearSource=(DB.crm||[]).filter(r=>r&&canViewCrmRow(r)&&crmRowOnRegionTab(r, crmActiveRegion()));
