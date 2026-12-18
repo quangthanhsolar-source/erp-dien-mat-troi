@@ -4600,7 +4600,7 @@ function loadSyncBase(){
 function persistSyncBase(){
   try{ if(_syncBase) localStorage.setItem(SYNC_BASE_KEY, JSON.stringify(_syncBase)); }catch(e){}
 }
-function unstampLocalRowsMissingFromCloud(bundle){
+function unstampLocalRowsMissingFromCloud(bundle, prevBase){
   if(!_syncBase||!bundle) return 0;
   const cloudOf=(rows,keyFn)=>{
     const s=new Set();
@@ -4608,14 +4608,19 @@ function unstampLocalRowsMissingFromCloud(bundle){
     return s;
   };
   const pass=(bucket, rows, keyFn, cloudKeys)=>{
+    const prevMap=(prevBase&&prevBase[bucket]&&typeof prevBase[bucket]==='object')?prevBase[bucket]:{};
     if(!_syncBase[bucket]||typeof _syncBase[bucket]!=='object') _syncBase[bucket]={};
     let n=0;
     (rows||[]).forEach(row=>{
       const k=keyFn(row);
       if(!k) return;
       const h=syncHash(row);
-      const prev=_syncBase[bucket][k];
-      if(cloudKeys.has(k) && prev===h) return;
+      const was=prevMap[k];
+      const onCloud=cloudKeys.has(k);
+      if(onCloud && (was==null || was===h)){
+        _syncBase[bucket][k]=h;
+        return;
+      }
       delete _syncBase[bucket][k];
       n++;
     });
@@ -4838,8 +4843,9 @@ async function pullDBFromSupabase(){
       const {data:kdRow,error:kdErr}=await sb.from('erp_settings').select('data').eq('id','kd-avail').maybeSingle();
       if(!kdErr) applyRemoteKdAvail(kdRow&&kdRow.data);
     }catch(e){ console.warn('kd avail pull', e); }
+    const prevBeforeCapture=_syncBase;
     captureSyncBase();
-    const unsyncedRows=unstampLocalRowsMissingFromCloud(bundle);
+    const unsyncedRows=unstampLocalRowsMissingFromCloud(bundle, prevBeforeCapture);
     if(unsyncedRows>0) persistSyncBase();
     applyTestInboundOnce();
     if(!remoteHasAssetRows&&_syncBase){
@@ -11058,9 +11064,24 @@ function bindQuoteList(){
 }
 
 /* ---------------- ĐƠN HÀNG / HỢP ĐỒNG ---------------- */
+function quotesWaitingForCloud(){
+  if(!_syncBase||!_syncBase.quotes) return (DB.quotes||[]).filter(q=>q&&q.code).length;
+  let n=0;
+  (DB.quotes||[]).forEach(q=>{
+    if(!q||!q.code) return;
+    const prev=_syncBase.quotes[String(q.code)];
+    if(prev==null||prev!==syncHash(q)) n++;
+  });
+  return n;
+}
 function pageOrders(){
   try{
-    if(applyNgocBinhOrders()){ saveDB(); schedulePushDB(true); }
+    const ngoc=applyNgocBinhOrders();
+    const waiting=quotesWaitingForCloud();
+    if(ngoc||waiting){
+      if(ngoc) saveDB();
+      schedulePushDB(true);
+    }
   }catch(e){ console.warn('ngoc binh', e); }
   return `<div class="page-head"><div class="page-title">Doanh số</div>
     <div class="head-actions">
