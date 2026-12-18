@@ -4602,6 +4602,89 @@ function loadSyncBase(){
 function persistSyncBase(){
   try{ if(_syncBase) localStorage.setItem(SYNC_BASE_KEY, JSON.stringify(_syncBase)); }catch(e){}
 }
+function quoteShouldUpload(local, remote){
+  if(!local||!local.code) return false;
+  if(!remote) return true;
+  if(quotePrefer(local, remote)!==local) return false;
+  if((Number(local.total)||0)!==(Number(remote.total)||0)) return true;
+  if(String(local.nv||'').trim()!==String(remote.nv||'').trim()) return true;
+  if(quoteEditedAt(local)!==quoteEditedAt(remote)) return true;
+  return false;
+}
+function reconcileLocalQuotes(bundle){
+  if(!_syncBase) return 0;
+  if(!_syncBase.quotes||typeof _syncBase.quotes!=='object') _syncBase.quotes={};
+  const cloud=new Map();
+  (bundle&&bundle.quotes||[]).forEach(r=>{
+    if(!r||!r.code) return;
+    const extra=r.data&&typeof r.data==='object'?r.data:{};
+    cloud.set(String(r.code),{total:Number(r.total)||0,editedAt:Number(extra.editedAt)||0,nv:r.staff_name||extra.nv||''});
+  });
+  let n=0;
+  (DB.quotes||[]).forEach(q=>{
+    if(!q||!q.code) return;
+    const k=String(q.code);
+    const remote=cloud.get(k)||null;
+    if(!quoteShouldUpload(q, remote)){
+      _syncBase.quotes[k]=syncHash(q);
+      return;
+    }
+    if(!q.editedAt) q.editedAt=Date.now();
+    delete _syncBase.quotes[k];
+    n++;
+  });
+  return n;
+}
+let _quoteAheadRunning=false;
+async function pushLocalQuotesAhead(){
+  if(_quoteAheadRunning||!sb||!SB_USER) return 0;
+  _quoteAheadRunning=true;
+  try{
+    const res=await sbSelectAll('quotes','code,total,staff_name,data');
+    if(!res||res.error) return 0;
+    const cloud=new Map();
+    (res.data||[]).forEach(r=>{
+      if(!r||!r.code) return;
+      const extra=r.data&&typeof r.data==='object'?r.data:{};
+      cloud.set(String(r.code),{total:Number(r.total)||0,editedAt:Number(extra.editedAt)||0,nv:r.staff_name||extra.nv||''});
+    });
+    const nowIso=new Date().toISOString();
+    const rows=[];
+    const sent=[];
+    (DB.quotes||[]).forEach(q=>{
+      if(!q||!q.code) return;
+      const remote=cloud.get(String(q.code))||null;
+      if(!quoteShouldUpload(q, remote)) return;
+      if(!q.editedAt) q.editedAt=Date.now();
+      const data={...q};
+      delete data.code;delete data.cus;delete data.phone;delete data.addr;delete data.total;delete data.status;delete data.nv;delete data.date;
+      rows.push({
+        code:q.code,
+        customer_name:q.cus||null,
+        phone:q.phone||null,
+        address:q.addr||null,
+        total:q.total!=null?Number(q.total):0,
+        status:q.status||'draft',
+        staff_name:q.nv||null,
+        quote_date:q.date||null,
+        data,
+        updated_at:nowIso
+      });
+      sent.push(q);
+    });
+    if(!rows.length) return 0;
+    await sbUpsertThenPrune('quotes',rows,'code',{noPrune:true});
+    sent.forEach(q=>{ try{ stampSyncRow('quotes', q.code, q); }catch(e){} });
+    try{ persistSyncBase(); }catch(e){}
+    toast('Đã đẩy '+rows.length+' đơn lên máy chủ. Máy khác tải lại trang để thấy đủ.','ok',6000);
+    return rows.length;
+  }catch(e){
+    console.warn('pushLocalQuotesAhead', e);
+    return 0;
+  }finally{
+    _quoteAheadRunning=false;
+  }
+}
 function unstampLocalRowsMissingFromCloud(bundle, prevBase){
   if(!_syncBase||!bundle) return 0;
   const cloudOf=(rows,keyFn)=>{
@@ -4629,7 +4712,7 @@ function unstampLocalRowsMissingFromCloud(bundle, prevBase){
     return n;
   };
   let n=0;
-  n+=pass('quotes', DB.quotes, q=>q&&q.code?String(q.code):'', cloudOf(bundle.quotes,r=>r&&r.code?String(r.code):''));
+  n+=reconcileLocalQuotes(bundle);
   n+=pass('crm', DB.crm, r=>r&&r.id!=null?String(r.id):'', cloudOf(bundle.crm,r=>r&&r.id!=null?String(r.id):''));
   n+=pass('customers', DB.customers, r=>r&&r.id!=null?String(r.id):'', cloudOf(bundle.customers,r=>r&&r.id!=null?String(r.id):''));
   n+=pass('stock', DB.stock, r=>r&&r.id!=null?String(r.id):'', cloudOf(bundle.stock,r=>r&&r.id!=null?String(r.id):''));
@@ -11124,13 +11207,9 @@ function quotesWaitingForCloud(){
 }
 function pageOrders(){
   try{
-    const ngoc=applyNgocBinhOrders();
-    const waiting=quotesWaitingForCloud();
-    if(ngoc||waiting){
-      if(ngoc) saveDB();
-      schedulePushDB(true);
-    }
+    if(applyNgocBinhOrders()) saveDB();
   }catch(e){ console.warn('ngoc binh', e); }
+  try{ pushLocalQuotesAhead(); }catch(e){ console.warn('quote ahead', e); }
   return `<div class="page-head"><div class="page-title">Doanh số</div>
     <div class="head-actions">
       <button class="btn btn-ghost" id="ordTpl" type="button">⬇ Mẫu Excel</button>
