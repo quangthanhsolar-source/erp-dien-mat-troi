@@ -1773,6 +1773,89 @@ function applyMienTayKdAccountOnce(opt){
   if(changed) bumpUserSeq();
   return changed?1:0;
 }
+const TRAN_VINH_EMAIL='tranvinh@quangthanhsolar.com';
+const TRAN_VINH_ORDERS=[
+  {code:'DH-TV-01',cus:'Anh Khương Tân Bình',addr:'Tân Bình',deposit:2000000,total:157000000,note:'',
+    lines:['15 tấm TCL 625','1 Solax 8kW 1 pha','1 Solax 16kW']},
+  {code:'DH-TV-02',cus:'Chị Dung Vũng Tàu',addr:'Vũng Tàu',deposit:2000000,total:238905874,note:'',
+    lines:['20 tấm TCL 625','1 Sungrow 12kW 1 pha','2 Valley 16kWh']},
+  {code:'DH-TV-03',cus:'Anh Vẩy Tân Phú Đồng Nai',addr:'Tân Phú, Đồng Nai',deposit:3739518,total:118739518,note:'',
+    lines:['12 tấm TCL 625','1 Sungrow 6kW','1 Valley 16kWh']},
+  {code:'DH-TV-04',cus:'Chị Ngân Củ Chi',addr:'Củ Chi',deposit:6000000,total:206880877,note:'',
+    lines:['20 tấm TCL 625','1 Sungrow 10kW','2 Valley 16kW']},
+  {code:'DH-TV-05',cus:'Chị Trân Q12',addr:'Quận 12',deposit:3000000,total:193000000,note:'',
+    lines:['17 tấm TCL 625','1 Sungrow 10kW 3 pha','1 Pylontech 16kW']},
+  {code:'DH-TV-06',cus:'Chị Út Q12',addr:'Quận 12',deposit:2000000,total:207984875,note:'',
+    lines:['20 tấm TCL 625','1 Sungrow 10kW 1 pha','2 Valley 16kWh']},
+  {code:'DH-TV-07',cus:'Anh Hiệp Nhà Bè',addr:'Nhà Bè',deposit:2000000,total:225000000,note:'',
+    lines:['24 tấm TCL 625','1 Sungrow 12kW 1 pha','2 Valley 16kWh']},
+  {code:'DH-TV-08',cus:'Chú Tư Tân Bình',addr:'Tân Bình',deposit:2000000,total:134919516,note:'Cọc tiền mặt',
+    lines:['12 tấm TCL 625','1 Sungrow 8kW 1 pha','1 Pylontech 16kWh']},
+  {code:'DH-TV-09',cus:'Anh Hưng Cần Giuộc',addr:'Cần Giuộc',deposit:1000000,total:24253002,note:'',
+    lines:['Mua vật tư 9 tấm pin']},
+  {code:'DH-TV-10',cus:'Chú Hoàng Bình Tân',addr:'Bình Tân',deposit:2000000,total:150645226,note:'Cọc tiền mặt',
+    lines:['15 tấm TCL 625','1 Sungrow 10kW 1 pha','1 Pylontech 16kWh']}
+];
+function applyTranVinhOnce(){
+  if(!DB.settings||typeof DB.settings!=='object') DB.settings={};
+  if(!Array.isArray(DB.users)) DB.users=[];
+  if(!Array.isArray(DB.quotes)) DB.quotes=[];
+  const email=TRAN_VINH_EMAIL;
+  if((DB.deletedUserEmails||[]).some(x=>String(x||'').trim().toLowerCase()===email)) return 0;
+  let u=(DB.users||[]).find(x=>x&&String(x.email||'').trim().toLowerCase()===email)||null;
+  if(u&&typeof isTombstonedUser==='function'&&isTombstonedUser(u)) return 0;
+  let changed=0;
+  if(!u){
+    u={id:allocUserAccountId(9100102),name:'Trần Vinh',email,phone:'',role:'sales',active:true,pass:'123'};
+    DB.users.push(u);
+    rememberAccountRole(email,'sales');
+    bumpUserSeq();
+    DB.settings.tranVinhPassSet=true;
+    changed++;
+  }else{
+    if(u.name!=='Trần Vinh'){ u.name='Trần Vinh'; changed++; }
+    if(u.role!=='sales'){ u.role='sales'; changed++; }
+    if(u.active===false){ u.active=true; changed++; }
+    if(!DB.settings.tranVinhPassSet){
+      u.pass='123';
+      DB.settings.tranVinhPassSet=true;
+      changed++;
+    }
+    rememberAccountRole(email,'sales');
+  }
+  const gone=new Set((DB.deletedQuoteCodes||[]).map(c=>String(c||'').trim()));
+  TRAN_VINH_ORDERS.forEach(row=>{
+    if(gone.has(row.code)) return;
+    if((DB.quotes||[]).some(q=>q&&q.code===row.code)) return;
+    const next={
+      code:row.code,
+      nv:'Trần Vinh',
+      monthLabel:'Tháng 12',
+      source:'',
+      cat:'tron-goi',
+      catLabel:'Trọn gói',
+      coHoi:[row.cus].concat(row.lines).join('\n'),
+      cus:row.cus,
+      phone:'',
+      addr:row.addr,
+      date:'2026-12-18T09:00',
+      total:row.total,
+      deposit:row.deposit,
+      paid:0,
+      note:row.note||'',
+      status:'accept',
+      commission:Math.round(row.total*0.01)
+    };
+    if(typeof applyOrderPayment==='function') applyOrderPayment(next);
+    else{
+      next.debt=0;
+      next.payStatus='Đã cọc';
+    }
+    DB.quotes.unshift(next);
+    changed++;
+  });
+  return changed?1:0;
+}
 const TEST_INBOUND=[
   {id:9200001,code:'NK-TEST-PIN-A',cat:'panel',name:'Tấm pin A',qty:10,unit:'Tấm',series:'1, 2, 3, 4, 5, 6, 7, 8, 9, 10'},
   {id:9200002,code:'NK-TEST-INV-B',cat:'inverter',name:'Biến tần B',qty:10,unit:'Bộ',series:'11, 12, 13, 14, 15, 16, 17, 18, 19, 20'},
@@ -2170,7 +2253,9 @@ function canDeleteOrder(q){
   return orderOwnedByMe(q);
 }
 function canViewOrder(q){
-  if(!ME) return false;
+  if(!ME||!q) return false;
+  const role=effectiveUserRole(ME);
+  if(role==='sales'||role==='sales_mien_tay'||role==='telesales'||role==='lead_telesales') return true;
   if(!isSalesRole()) return true;
   if(salesHasPerm('viewAllOrders')) return true;
   return orderOwnedByMe(q);
@@ -3754,8 +3839,9 @@ const _stockSheetBoot=applyStockSheetOnce();
 const _userSeedBoot=applyUserAccountSeedOnce();
 const _testKdBoot=applyTestKdAccountsOnce();
 const _mienTayBoot=applyMienTayKdAccountOnce();
+const _vinhBoot=applyTranVinhOnce();
 const _inboundBoot=applyTestInboundOnce();
-if(_seedAddedBoot>0||_brandNormBoot>0||_exVatBoot>0||_seedPriceBoot>0||_assetSheetBoot>0||_stockSheetBoot>0||_userSeedBoot>0||_testKdBoot>0||_mienTayBoot>0||_inboundBoot>0){ try{ saveDB(); }catch(e){} }
+if(_seedAddedBoot>0||_brandNormBoot>0||_exVatBoot>0||_seedPriceBoot>0||_assetSheetBoot>0||_stockSheetBoot>0||_userSeedBoot>0||_testKdBoot>0||_mienTayBoot>0||_vinhBoot>0||_inboundBoot>0){ try{ saveDB(); }catch(e){} }
 // Gán lại ảnh thật từ PIMG sau khi load localStorage
 applyPimgToDB();
 try{ if(typeof pruneTombstonedUsersLocal==='function') pruneTombstonedUsersLocal(); }catch(e){}
@@ -4053,7 +4139,7 @@ function applyDBPayload(data){
         if(!prev) return q;
         const base=_syncBase&&_syncBase.quotes?_syncBase.quotes[code]:null;
         if(base!=null && base!==syncHash(prev)) return prev;
-        ['nv','cus','phone','addr','note','coHoi','total','paid','deposit','debt','date','status','monthLabel','source'].forEach(f=>{
+        ['nv','cus','phone','addr','note','coHoi','total','paid','deposit','debt','date','status','monthLabel','source','cat','catLabel','commission'].forEach(f=>{
           const pv=prev[f], rv=q[f];
           const pEmpty=pv==null||String(pv).trim()==='';
           const rEmpty=rv==null||String(rv).trim()==='';
@@ -4715,6 +4801,7 @@ async function pullDBFromSupabase(){
     const testKdN=applyTestKdAccountsOnce();
     const mienTayCloudFlag=!!(bundle.settings&&bundle.settings.data&&bundle.settings.data[MIEN_TAY_KD_PASS_FLAG]);
     const mienTayN=applyMienTayKdAccountOnce({cloudFlag:mienTayCloudFlag});
+    const vinhN=applyTranVinhOnce();
     const remoteAssetBook=bundle.settings&&bundle.settings.data&&bundle.settings.data._assets;
     const remoteHasAssetRows=!!(remoteAssetBook&&Array.isArray(remoteAssetBook.rows)&&remoteAssetBook.rows.length>=ASSET_SHEET_ROWS.length);
     try{
@@ -4742,9 +4829,10 @@ async function pullDBFromSupabase(){
       if(p&&p.id!=null&&!idsBeforeSeed.has(String(p.id))) pending.keys.products.push(String(p.id));
     }));
     localOnly.forEach(u=>{ if(u&&u.id!=null) pending.keys.users.push(String(u.id)); });
-    if((userSeedN>0||testKdN>0||mienTayN>0)&&_syncBase){
+    if((userSeedN>0||testKdN>0||mienTayN>0||vinhN>0)&&_syncBase){
       _syncBase.users={};
       _syncBase.settings='';
+      if(vinhN>0&&_syncBase.quotes) TRAN_VINH_ORDERS.forEach(r=>{ delete _syncBase.quotes[r.code]; });
       persistSyncBase();
     }
     if(_crmRetainIds.length){
@@ -4764,6 +4852,10 @@ async function pullDBFromSupabase(){
     }
     dropSyncBaseKeys(pending.keys);
     if(pending.n>0){
+      _saveDB();
+      return 'local-pending';
+    }
+    if(vinhN>0){
       _saveDB();
       return 'local-pending';
     }
@@ -5729,8 +5821,15 @@ async function enterApp(u, opt){
     const userN=applyUserAccountSeedOnce();
     const testKdN=applyTestKdAccountsOnce();
     const mienTayN=applyMienTayKdAccountOnce();
+    const vinhN=applyTranVinhOnce();
     const inboundN=applyTestInboundOnce();
     refreshSessionRole();
+    if(vinhN>0&&_syncBase){
+      _syncBase.users={};
+      _syncBase.settings='';
+      if(_syncBase.quotes) TRAN_VINH_ORDERS.forEach(r=>{ delete _syncBase.quotes[r.code]; });
+      persistSyncBase();
+    }
     const assetSync=!!(_syncBase&&_syncBase.assets!==syncHash(assetSheetPayload()));
     const stockSync=stockSheetNeedsPush();
     try{ await attHydratePhotosFromIdb({silent:true}); }catch(e){}
@@ -5742,7 +5841,7 @@ async function enterApp(u, opt){
     ensureTelesalesRoles();
     let needPush=false;
     let usersOnlyPush=false;
-    if(restored>0||brandFixed>0||exVatN>0||seedPriceN>0||assetN>0||stockN>0||userN>0||testKdN>0||mienTayN>0||inboundN>0||testInboundPendingPush()||assetSync||stockSync||attSync){
+    if(restored>0||brandFixed>0||exVatN>0||seedPriceN>0||assetN>0||stockN>0||userN>0||testKdN>0||mienTayN>0||vinhN>0||inboundN>0||testInboundPendingPush()||assetSync||stockSync||attSync){
       _saveDB(); needPush=true;
     }else if(!ok){
       needPush=true;
@@ -5787,15 +5886,16 @@ async function enterApp(u, opt){
     const userN=applyUserAccountSeedOnce();
     const testKdN=applyTestKdAccountsOnce();
     const mienTayN=applyMienTayKdAccountOnce();
+    const vinhN=applyTranVinhOnce();
     const inboundN=applyTestInboundOnce();
     refreshSessionRole();
     const brandFixedOffline=normalizeCatalogBrands();
-    if(restored>0||brandFixedOffline>0||exVatN>0||seedPriceN>0||assetN>0||stockN>0||userN>0||testKdN>0||mienTayN>0||inboundN>0){ applyPimgToDB(); _saveDB(); }
+    if(restored>0||brandFixedOffline>0||exVatN>0||seedPriceN>0||assetN>0||stockN>0||userN>0||testKdN>0||mienTayN>0||vinhN>0||inboundN>0){ applyPimgToDB(); _saveDB(); }
     const ordAdded=await ensureExcelOrders();
     const ordPruned=pruneQuotesMissingNv();
     if(ordAdded>0||ordPruned>0) _saveDB();
     if(ordAdded>0) toast('Đã nhập '+ordAdded+' đơn hàng từ Excel','ok');
-    if(restored>0||ordAdded>0||ordPruned>0||exVatN>0||seedPriceN>0||assetN>0||stockN>0||userN>0||testKdN>0||mienTayN>0||inboundN>0) renderPage();
+    if(restored>0||ordAdded>0||ordPruned>0||exVatN>0||seedPriceN>0||assetN>0||stockN>0||userN>0||testKdN>0||mienTayN>0||vinhN>0||inboundN>0) renderPage();
     scheduleSheetBackup();
   }
 }
@@ -6115,8 +6215,14 @@ function go(r, opt){
   if(r==='dev-pump') r='dev-inverter';
   if(r==='trans') r='trans-in';
   if(!routeAllowed(r)) r=defaultRouteForRole();
-  // Vào CRM thì hiện mọi tháng. Không kéo về tháng hiện tại — khách telesale vừa nhập dễ bị khuất.
+  // Vào CRM hoặc Doanh số thì hiện mọi tháng. Không kéo về tháng hiện tại — đơn/khách vừa nhập dễ bị khuất.
   if(r==='crm') crmSnapVnMonthFilter();
+  if(r==='customers'){
+    qFilter.y='';
+    qFilter.m='';
+    qFilter.d='';
+    qPage=1;
+  }
   ROUTE=r;
   devSelected.clear();userSelected.clear();
   document.body.classList.remove('mob-open');
@@ -8931,8 +9037,7 @@ function orderVnNow(){
   const d=new Date();
   return {y:String(d.getFullYear()),m:String(d.getMonth()+1).padStart(2,'0')};
 }
-const _ordVn0=orderVnNow();
-let qFilter={q:'',y:_ordVn0.y,m:_ordVn0.m,d:'',pay:'',nv:''};
+let qFilter={q:'',y:'',m:'',d:'',pay:'',nv:''};
 let qPage=1;
 const ORDER_PAGE_SIZE=30;
 const ORDER_SOURCE=['MKT','DAT','CTV','Sale Tự Kiếm'];
@@ -9448,9 +9553,11 @@ function filteredQuotes(){
     if(!hasOrderStaff(q)) return false;
     if(!canViewOrder(q)) return false;
     const p=quoteDateParts(q);
-    if(qFilter.y&&(!p||p.y!==qFilter.y)) return false;
-    if(qFilter.m&&(!p||p.m!==String(qFilter.m).padStart(2,'0'))) return false;
-    if(qFilter.d&&(!p||p.d!==String(qFilter.d).padStart(2,'0'))) return false;
+    if(p){
+      if(qFilter.y&&p.y!==qFilter.y) return false;
+      if(qFilter.m&&p.m!==String(qFilter.m).padStart(2,'0')) return false;
+      if(qFilter.d&&p.d!==String(qFilter.d).padStart(2,'0')) return false;
+    }
     if(qFilter.pay==='paid'&&!orderIsFullyPaid(q)) return false;
     if(qFilter.pay==='unpaid'&&orderIsFullyPaid(q)) return false;
     if(qFilter.nv&&!orderStaffSamePerson(qFilter.nv, q.nv)) return false;
@@ -10850,7 +10957,7 @@ function pageOrders(){
       <input type="file" id="ordFile" accept=".xlsx,.xls,.csv" hidden>
       <button class="btn btn-primary" id="ordAdd">${I.plus} Thêm đơn hàng</button>
     </div></div>
-  <div class="page-sub" style="margin:-8px 0 16px">Dữ liệu theo file Excel «data Đơn Hàng» — cột khớp bảng gốc</div>
+  <div class="page-sub" style="margin:-8px 0 16px">Mở trang là thấy mọi đơn, mọi tháng. Nhân viên KD và telesale đều thấy đủ doanh số đã nhập, không bị lọc mất.</div>
   ${quoteListSection()}`;
 }
 function pageContracts(){
