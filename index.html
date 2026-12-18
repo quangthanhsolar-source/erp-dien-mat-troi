@@ -4137,6 +4137,8 @@ function applyDBPayload(data){
         const code=String(q.code||'').trim();
         const prev=byCode.get(code);
         if(!prev) return q;
+        const chosen=quotePrefer(prev, q);
+        if(chosen===prev) return prev;
         const base=_syncBase&&_syncBase.quotes?_syncBase.quotes[code]:null;
         if(base!=null && base!==syncHash(prev)) return prev;
         ['nv','cus','phone','addr','note','coHoi','total','paid','deposit','debt','date','status','monthLabel','source','cat','catLabel','commission'].forEach(f=>{
@@ -4947,6 +4949,7 @@ async function pushDBToSupabase(){
       return{id:Number(s.id),name:s.name||'',phone:s.phone||null,email:s.email||null,address:s.address||null,note:s.note||null,attrs,updated_at:now};
     });
     const quoteSent=(DB.quotes||[]).filter(q=>q&&q.code&&syncRowChanged('quotes', q.code, q));
+    let quoteAck=quoteSent;
     const quoteRows=quoteSent.map(q=>{
       const data={...q};
       delete data.code;delete data.cus;delete data.phone;delete data.addr;delete data.total;delete data.status;delete data.nv;delete data.date;
@@ -5087,7 +5090,37 @@ async function pushDBToSupabase(){
       ok.suppliers=true;
     }catch(e){ failStep('suppliers', e); }
     try{
-      await sbUpsertThenPrune('quotes',quoteRows,'code',{noPrune:true});
+      let quoteRowsPush=quoteRows;
+      if(quoteRows.length){
+        try{
+          const remoteBy=new Map();
+          const codes=quoteRows.map(r=>r.code);
+          for(let i=0;i<codes.length;i+=80){
+            const part=codes.slice(i,i+80);
+            const {data,error}=await sb.from('quotes').select('code,total,data').in('code', part);
+            if(error) throw error;
+            (data||[]).forEach(r=>{
+              const extra=(r.data&&typeof r.data==='object')?r.data:{};
+              remoteBy.set(String(r.code), {code:r.code, total:Number(r.total)||0, editedAt:Number(extra.editedAt)||0});
+            });
+          }
+          const nextRows=[];
+          const nextAck=[];
+          quoteRows.forEach((row,i)=>{
+            const local=quoteSent[i];
+            const remote=remoteBy.get(String(row.code));
+            if(remote && quotePrefer(local, remote)!==local){
+              nextAck.push(local);
+              return;
+            }
+            nextRows.push(row);
+            nextAck.push(local);
+          });
+          quoteRowsPush=nextRows;
+          quoteAck=nextAck;
+        }catch(e){ console.warn('quote keep newer', e); }
+      }
+      await sbUpsertThenPrune('quotes',quoteRowsPush,'code',{noPrune:true});
       let quoteDelOk=true;
       for(let qi=0;qi<quoteTombs.length;qi+=80){
         const part=quoteTombs.slice(qi,qi+80);
@@ -5223,7 +5256,7 @@ async function pushDBToSupabase(){
       products:ok.products?productSent:[],
       customers:ok.customers?customerSent:[],
       suppliers:ok.suppliers?supplierSent:[],
-      quotes:ok.quotes?quoteSent:[],
+      quotes:ok.quotes?quoteAck:[],
       stock:ok.stock?stockSent:[],
       trans:ok.trans?transSent:[],
       users:ok.users?userSent:[],
@@ -9564,6 +9597,19 @@ async function ensureExcelOrders(){
     return 0;
   }
 }
+function quoteEditedAt(q){
+  const n=Number(q&&q.editedAt)||0;
+  return n>0?n:0;
+}
+function quotePrefer(local, remote){
+  if(!local) return remote;
+  if(!remote) return local;
+  const le=quoteEditedAt(local), re=quoteEditedAt(remote);
+  if(le!==re) return le>re?local:remote;
+  const lt=Number(local.total)||0, rt=Number(remote.total)||0;
+  if(lt!==rt) return lt>rt?local:remote;
+  return local;
+}
 function quoteDateParts(q){
   const s=(q.date||'').slice(0,10);
   if(/^\d{4}-\d{2}-\d{2}$/.test(s)) return{y:s.slice(0,4),m:s.slice(5,7),d:s.slice(8,10)};
@@ -10154,6 +10200,7 @@ function commitOrderCellEdit(td, code, field, el){
     case 'note': q.note=el.value.trim(); break;
     default: return finishOrderCellEdit(td, code, field, false);
   }
+  q.editedAt=Date.now();
   if(remove){
     if(!canDeleteOrder(q)){
       toast('Không được để trống Sale phụ trách','bad');
@@ -10408,7 +10455,8 @@ function openOrderModal(q){
       payStatus:money.payStatus,
       commission,
       note:$('#oNote').value.trim(),
-      status:(isEdit&&q.status)||'accept'
+      status:(isEdit&&q.status)||'accept',
+      editedAt:Date.now()
     };
     if(isEdit){
       const i=DB.quotes.findIndex(x=>x.code===q.code);
@@ -10851,7 +10899,7 @@ async function importOrdersFromExcelFile(file){
         cus:coHoi.split('\n')[0].trim()||coHoi.slice(0,80),
         phone:'', addr:'', date:when.date,
         total, deposit, paid, debt:0, payStatus:'', commission,
-        note, status:'accept', fromExcel:true
+        note, status:'accept', fromExcel:true, editedAt:Date.now()
       };
       const statusRaw=orderExcelGet(src,['trang thai','thanh toan status','pay status']);
       const debtRaw=orderExcelGet(src,['cong no','debt']);
