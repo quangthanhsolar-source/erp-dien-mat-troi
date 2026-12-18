@@ -5494,18 +5494,20 @@ function notifyPeersSaved(){
     }
   }catch(e){}
 }
-function schedulePushDB(immediate){
+function ensureSyncBaseForPush(){
+  const empty={quotes:{},products:{},stock:{},trans:{},users:{},crm:{},customers:{},suppliers:{},settings:'',workPlans:'',assets:'',attendance:''};
+  if(!_syncBase||typeof _syncBase!=='object'){
+    _syncBase=empty;
+    return;
+  }
+  Object.keys(empty).forEach(k=>{
+    if(_syncBase[k]==null) _syncBase[k]=empty[k];
+  });
+}
+function schedulePushDB(){
   if(!SB_READY||!SB_USER) return;
-  if(!_syncBase){
-    softCloudSync('need-base');
-    return;
-  }
+  ensureSyncBaseForPush();
   if(_sbPushTimer){ clearTimeout(_sbPushTimer); _sbPushTimer=null; }
-  // Lưu là đẩy ngay. Lần đang chạy dở thì xếp đúng một lần kế tiếp, không chờ thêm.
-  if(immediate!==true){
-    _sbPushTimer=setTimeout(()=>{ _sbPushTimer=null; enqueuePushDB(); }, 700);
-    return;
-  }
   enqueuePushDB();
 }
 function enqueuePushDB(){
@@ -5632,7 +5634,7 @@ function startLiveSync(){
   if(_liveSyncTimer) clearInterval(_liveSyncTimer);
   _liveSyncTimer=setInterval(()=>{
     if(document.visibilityState==='visible') softCloudSync('poll');
-  }, 5000);
+  }, 1000);
   // Realtime erp_seq + broadcast: máy khác cập nhật ngay, poll 2 giây là lưới dự phòng.
   try{
     if(sb&&!window._erpSeqChannel){
@@ -5850,9 +5852,8 @@ saveDB=function(){
   _dbRev++;
   _saveNotify=true;
   scheduleSheetBackup();
-  if(_saveLocalTimer) clearTimeout(_saveLocalTimer);
-  _saveLocalTimer=setTimeout(flushLocalDB, 280);
-  if(SB_READY&&SB_USER) schedulePushDB(false);
+  flushLocalDB();
+  if(SB_READY&&SB_USER) schedulePushDB(true);
   else if(SB_READY&&!SB_USER){
     // Đang "Chỉ local" — cảnh báo một lần mỗi phiên thao tác
     if(!window._warnedLocalOnly){
