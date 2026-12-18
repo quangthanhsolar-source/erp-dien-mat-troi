@@ -2254,11 +2254,7 @@ function canDeleteOrder(q){
 }
 function canViewOrder(q){
   if(!ME||!q) return false;
-  const role=effectiveUserRole(ME);
-  if(role==='sales'||role==='sales_mien_tay'||role==='telesales'||role==='lead_telesales') return true;
-  if(!isSalesRole()) return true;
-  if(salesHasPerm('viewAllOrders')) return true;
-  return orderOwnedByMe(q);
+  return true;
 }
 /** Người phụ trách là Telesales thì khách vẫn ở pool, nhân viên KD được nhận. */
 function crmOwnerIsTelesales(owner){
@@ -9687,10 +9683,10 @@ function quoteEditedAt(q){
 function quotePrefer(local, remote){
   if(!local) return remote;
   if(!remote) return local;
-  const le=quoteEditedAt(local), re=quoteEditedAt(remote);
-  if(le!==re) return le>re?local:remote;
   const lt=Number(local.total)||0, rt=Number(remote.total)||0;
   if(lt!==rt) return lt>rt?local:remote;
+  const le=quoteEditedAt(local), re=quoteEditedAt(remote);
+  if(le!==re) return le>re?local:remote;
   return local;
 }
 function quoteDateParts(q){
