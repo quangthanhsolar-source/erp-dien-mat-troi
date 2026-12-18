@@ -4600,6 +4600,35 @@ function loadSyncBase(){
 function persistSyncBase(){
   try{ if(_syncBase) localStorage.setItem(SYNC_BASE_KEY, JSON.stringify(_syncBase)); }catch(e){}
 }
+function unstampLocalRowsMissingFromCloud(bundle){
+  if(!_syncBase||!bundle) return 0;
+  const cloudOf=(rows,keyFn)=>{
+    const s=new Set();
+    (rows||[]).forEach(row=>{ const k=keyFn(row); if(k) s.add(k); });
+    return s;
+  };
+  const pass=(bucket, rows, keyFn, cloudKeys)=>{
+    if(!_syncBase[bucket]||typeof _syncBase[bucket]!=='object') _syncBase[bucket]={};
+    let n=0;
+    (rows||[]).forEach(row=>{
+      const k=keyFn(row);
+      if(!k) return;
+      const h=syncHash(row);
+      const prev=_syncBase[bucket][k];
+      if(cloudKeys.has(k) && prev===h) return;
+      delete _syncBase[bucket][k];
+      n++;
+    });
+    return n;
+  };
+  let n=0;
+  n+=pass('quotes', DB.quotes, q=>q&&q.code?String(q.code):'', cloudOf(bundle.quotes,r=>r&&r.code?String(r.code):''));
+  n+=pass('crm', DB.crm, r=>r&&r.id!=null?String(r.id):'', cloudOf(bundle.crm,r=>r&&r.id!=null?String(r.id):''));
+  n+=pass('customers', DB.customers, r=>r&&r.id!=null?String(r.id):'', cloudOf(bundle.customers,r=>r&&r.id!=null?String(r.id):''));
+  n+=pass('stock', DB.stock, r=>r&&r.id!=null?String(r.id):'', cloudOf(bundle.stock,r=>r&&r.id!=null?String(r.id):''));
+  n+=pass('trans', DB.trans, r=>r&&r.id!=null?String(r.id):'', cloudOf(bundle.trans,r=>r&&r.id!=null?String(r.id):''));
+  return n;
+}
 function captureSyncBase(){
   const base={quotes:{},products:{},stock:{},trans:{},users:{},crm:{},customers:{},suppliers:{},settings:syncHash(DB.settings||{}),workPlans:syncHash(wpPlansPayload()),assets:syncHash(assetSheetPayload()),attendance:syncHash(attFingerprint(DB.attendance))};
   (DB.quotes||[]).forEach(q=>{ if(q&&q.code) base.quotes[String(q.code)]=syncHash(q); });
@@ -4810,6 +4839,8 @@ async function pullDBFromSupabase(){
       if(!kdErr) applyRemoteKdAvail(kdRow&&kdRow.data);
     }catch(e){ console.warn('kd avail pull', e); }
     captureSyncBase();
+    const unsyncedRows=unstampLocalRowsMissingFromCloud(bundle);
+    if(unsyncedRows>0) persistSyncBase();
     applyTestInboundOnce();
     if(!remoteHasAssetRows&&_syncBase){
       _syncBase.assets='';
@@ -4861,7 +4892,7 @@ async function pullDBFromSupabase(){
       _saveDB();
       return 'local-pending';
     }
-    if(vinhN>0||ngocPull>0){
+    if(vinhN>0||ngocPull>0||unsyncedRows>0){
       _saveDB();
       return 'local-pending';
     }
@@ -9625,17 +9656,19 @@ function filteredQuotes(){
   const rows=DB.quotes.filter(q=>{
     if(!hasOrderStaff(q)) return false;
     if(!canViewOrder(q)) return false;
-    const p=quoteDateParts(q);
-    if(p){
-      if(qFilter.y&&p.y!==qFilter.y) return false;
-      if(qFilter.m&&p.m!==String(qFilter.m).padStart(2,'0')) return false;
-      if(qFilter.d&&p.d!==String(qFilter.d).padStart(2,'0')) return false;
+    if(!qtxt){
+      const p=quoteDateParts(q);
+      if(p){
+        if(qFilter.y&&p.y!==qFilter.y) return false;
+        if(qFilter.m&&p.m!==String(qFilter.m).padStart(2,'0')) return false;
+        if(qFilter.d&&p.d!==String(qFilter.d).padStart(2,'0')) return false;
+      }
     }
     if(qFilter.pay==='paid'&&!orderIsFullyPaid(q)) return false;
     if(qFilter.pay==='unpaid'&&orderIsFullyPaid(q)) return false;
     if(qFilter.nv&&!orderStaffSamePerson(qFilter.nv, q.nv)) return false;
     if(qtxt){
-      const blob=[q.code,q.cus,q.phone,q.nv,q.source,q.coHoi,q.note,q.payStatus,q.catLabel,orderCatLabel(q.cat)].join(' ').toLowerCase();
+      const blob=[q.code,q.cus,q.phone,q.nv,orderStaffLabel(q.nv),orderNvCanon(q.nv),q.source,q.coHoi,q.note,q.payStatus,q.catLabel,orderCatLabel(q.cat)].join(' ').toLowerCase();
       if(!blob.includes(qtxt)) return false;
     }
     return true;
