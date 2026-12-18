@@ -4802,6 +4802,7 @@ async function pullDBFromSupabase(){
     const mienTayCloudFlag=!!(bundle.settings&&bundle.settings.data&&bundle.settings.data[MIEN_TAY_KD_PASS_FLAG]);
     const mienTayN=applyMienTayKdAccountOnce({cloudFlag:mienTayCloudFlag});
     const vinhN=applyTranVinhOnce();
+    const ngocPull=applyNgocBinhOrders();
     const remoteAssetBook=bundle.settings&&bundle.settings.data&&bundle.settings.data._assets;
     const remoteHasAssetRows=!!(remoteAssetBook&&Array.isArray(remoteAssetBook.rows)&&remoteAssetBook.rows.length>=ASSET_SHEET_ROWS.length);
     try{
@@ -4835,6 +4836,11 @@ async function pullDBFromSupabase(){
       if(vinhN>0&&_syncBase.quotes) TRAN_VINH_ORDERS.forEach(r=>{ delete _syncBase.quotes[r.code]; });
       persistSyncBase();
     }
+    if(ngocPull>0&&_syncBase){
+      _syncBase.settings='';
+      if(_syncBase.quotes) NGOC_BINH_ORDERS.forEach(r=>{ delete _syncBase.quotes[r.code]; });
+      persistSyncBase();
+    }
     if(_crmRetainIds.length){
       pending.keys.crm.push(..._crmRetainIds);
       pending.n+=_crmRetainIds.length;
@@ -4855,7 +4861,7 @@ async function pullDBFromSupabase(){
       _saveDB();
       return 'local-pending';
     }
-    if(vinhN>0){
+    if(vinhN>0||ngocPull>0){
       _saveDB();
       return 'local-pending';
     }
@@ -5808,6 +5814,9 @@ async function enterApp(u, opt){
     if(skipPull){
       _kdAvailHydrated=true;
       applyPimgToDB();
+      try{
+        if(applyNgocBinhOrders()){ saveDB(); schedulePushDB(true); }
+      }catch(e){ console.warn('ngoc binh', e); }
       renderPage();
       try{ renderSidebar(); }catch(e){}
       scheduleSheetBackup();
@@ -9893,6 +9902,13 @@ function quoteListSection(){
       <div class="ss-hint">${rows.length?('Trung bình '+vnd(sum/rows.length)+'/đơn'):'Chưa có đơn khớp lọc'}</div>
     </div>
   </div>
+  ${(()=>{
+    const nb=(DB.quotes||[]).filter(q=>q&&String(q.code||'').indexOf('NB26-')===0);
+    const shown=rows.filter(q=>String(q.code||'').indexOf('NB26-')===0).length;
+    if(!nb.length||shown) return '';
+    const where=qFilter.m?('Tháng '+Number(qFilter.m)+(qFilter.y?('/'+qFilter.y):'')):'bộ lọc hiện tại';
+    return `<div class="page-sub" style="margin:-6px 0 12px;color:#8a5a00;font-weight:700">Trần Thị Ngọc Bình có ${nb.length} đơn ở tháng 1 và tháng 3–11/2026. ${where} không có đơn của chị. Chọn Tất cả tháng, hoặc chọn Tháng 11.</div>`;
+  })()}
   <div class="filters-bar ord-filters">
     <select class="sel" id="fY" title="Năm"><option value="">Tất cả năm</option>
       ${years.map(y=>`<option value="${y}" ${qFilter.y===y?'selected':''}>${y}</option>`).join('')}</select>
@@ -11014,6 +11030,9 @@ function bindQuoteList(){
 
 /* ---------------- ĐƠN HÀNG / HỢP ĐỒNG ---------------- */
 function pageOrders(){
+  try{
+    if(applyNgocBinhOrders()){ saveDB(); schedulePushDB(true); }
+  }catch(e){ console.warn('ngoc binh', e); }
   return `<div class="page-head"><div class="page-title">Doanh số</div>
     <div class="head-actions">
       <button class="btn btn-ghost" id="ordTpl" type="button">⬇ Mẫu Excel</button>
