@@ -2270,7 +2270,7 @@ function crmKdCanEditRow(r){
   if(crmIsUnassigned(r&&r.owner)||crmOwnerIsTelesales(r&&r.owner)) return true;
   return orderStaffNameKey(r&&r.owner)===orderStaffNameKey(ME&&ME.name);
 }
-/** CRM: Admin, Manager, Telesales và nhân viên KD đều thấy mọi khách. Không giấu vì đã có người phụ trách. */
+/** CRM: mọi tài khoản đã đăng nhập đều thấy mọi khách, kể cả khách telesale khác thêm. Không lọc theo người nhập hay người phụ trách. */
 function canViewCrmRow(r){
   if(!ME||!r) return false;
   return true;
@@ -11331,7 +11331,7 @@ function crmSnapVnMonthFilter(){
   crmPage=1;
 }
 let crmFilter={q:'',y:'',m:'',owner:'',source:'',status:''};
-let crmRegionTab='hcm';
+let crmRegionTab='all';
 let crmRegionTabReady=false;
 let crmStatsOpen=true;
 let crmPage=1;
@@ -12351,6 +12351,7 @@ function crmKnownRegion(r){
   return '';
 }
 function crmRowOnRegionTab(r, tab){
+  if(!tab || tab==='all') return true;
   const known=crmKnownRegion(r);
   if(!known) return true;
   return known===tab;
@@ -12358,8 +12359,8 @@ function crmRowOnRegionTab(r, tab){
 function crmEnsureRegionTab(){
   if(crmRegionTabReady) return;
   crmRegionTabReady=true;
-  const role=ME?effectiveUserRole(ME):'';
-  if(role==='sales_mien_tay') crmRegionTab='mien_tay';
+  // Mở CRM là thấy khách của mọi telesale, cả HCM và Miền Tây. Tab chỉ để lọc khi cần.
+  crmRegionTab='all';
 }
 function crmApplyRegionsToDB(){
   let n=0;
@@ -12375,7 +12376,8 @@ function crmRegionOf(r){
   return crmKnownRegion(r)||'hcm';
 }
 function crmActiveRegion(){
-  return crmRegionTab==='mien_tay'?'mien_tay':'hcm';
+  if(crmRegionTab==='mien_tay'||crmRegionTab==='hcm') return crmRegionTab;
+  return 'all';
 }
 function crmDefaultRegionForCreate(){
   const role=effectiveUserRole(ME);
@@ -12514,7 +12516,7 @@ function crmDataRowsHtml(pageRows){
       <td${edAttr('owner')}>${crmIsUnassigned(r.owner)?'<span style="color:var(--muted)">Trống</span>':`<b>${esc(r.owner)}</b>`}</td>
       <td class="mono" style="white-space:nowrap">${esc(crmDateLabel(r.date))}</td>
       <td${edAttr('source')}>${r.source?`<span class="pill p-gray">${esc(r.source)}</span>`:'<span style="color:var(--muted)">—</span>'}</td>
-      <td${infoAttr}><div class="crm-info">${esc(crmInfoText(r))}${crmSearchPhoneDigits(crmFilter.q)&&crmRegionOf(r)!==(crmRegionTab==='mien_tay'?'mien_tay':'hcm')?`\n${crmRegionOf(r)==='mien_tay'?'data Miền Tây':'data HCM'}`:''}</div></td>
+      <td${infoAttr}><div class="crm-info">${esc(crmInfoText(r))}${(crmActiveRegion()==='all'||crmSearchPhoneDigits(crmFilter.q))?`\n${crmRegionOf(r)==='mien_tay'?'data Miền Tây':'data HCM'}`:''}</div></td>
       <td${edAttr('status')}>${r.status&&r.status!=='Trống'?`<span class="pill ${crmStatusClass(r.status)}">${esc(r.status)}</span>`:'<span style="color:var(--muted)">Trống</span>'}</td>
       <td${edAttr('note','crm-note-cell')}><div class="ord-note">${r.note?esc(r.note):'<span style="color:var(--muted)">—</span>'}</div></td>
       <td>${crmSurveyCellHtml(r, canEd)}</td>
@@ -12582,9 +12584,10 @@ function pageCrm(){
   if(crmFilter.owner && !owners.some(n=>orderStaffNameKey(n)===orderStaffNameKey(crmFilter.owner))) crmFilter.owner='';
   return `${kdFreeBoardHtml()}<div class="page-head"><div class="page-title">Khách hàng CRM</div>
     <button class="btn btn-primary" id="crmAdd">${I.plus} Thêm khách hàng</button></div>
-  <div class="page-sub" style="margin:-8px 0 16px">Telesales nhập khách. Nhân viên KD thấy hết data của tab đang chọn, kể cả khách đã có người phụ trách. Mở CRM là thấy mọi tháng, không bị lọc mất.</div>
+  <div class="page-sub" style="margin:-8px 0 16px">Telesales thêm khách thì mọi tài khoản đều thấy, cả HCM và Miền Tây. Không giấu khách của telesale khác. Tab khu vực chỉ để lọc khi cần.</div>
   <div class="stk-tabs" role="tablist" data-crm-region-tabs="1">
-    <button type="button" class="stk-tab ${crmRegionTab==='mien_tay'?'':'active'}" data-crm-region="hcm" role="tab" aria-selected="${crmRegionTab!=='mien_tay'}">data HCM</button>
+    <button type="button" class="stk-tab ${crmRegionTab==='all'||(!crmRegionTab)?'active':''}" data-crm-region="all" role="tab" aria-selected="${crmRegionTab!=='hcm'&&crmRegionTab!=='mien_tay'}">Tất cả</button>
+    <button type="button" class="stk-tab ${crmRegionTab==='hcm'?'active':''}" data-crm-region="hcm" role="tab" aria-selected="${crmRegionTab==='hcm'}">data HCM</button>
     <button type="button" class="stk-tab ${crmRegionTab==='mien_tay'?'active':''}" data-crm-region="mien_tay" role="tab" aria-selected="${crmRegionTab==='mien_tay'}">data Miền Tây</button>
   </div>
   <div class="sales-summary">
@@ -13044,7 +13047,8 @@ function bindCrm(){
   if(add) add.onclick=()=>openCrmModal(null);
   $('#main').querySelectorAll('[data-crm-region]').forEach(b=>{
     b.onclick=()=>{
-      const next=b.getAttribute('data-crm-region')==='mien_tay'?'mien_tay':'hcm';
+      const raw=b.getAttribute('data-crm-region');
+      const next=raw==='mien_tay'?'mien_tay':(raw==='hcm'?'hcm':'all');
       if(crmRegionTab===next) return;
       crmRegionTab=next;
       crmPage=1;
