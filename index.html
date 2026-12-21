@@ -109,6 +109,13 @@ img{max-width:100%;height:auto}
 .sync-pill.wait{color:#9a3412;background:#ffedd5}
 .sync-pill.ok{color:#166534;background:#dcfce7}
 .sync-pill.bad{color:#991b1b;background:#fee2e2}
+.sb-gate{position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.55);display:none;align-items:center;justify-content:center;padding:20px}
+.sb-gate.on{display:flex}
+.sb-gate-card{width:min(440px,100%);background:#fff;border-radius:18px;padding:22px 22px 18px;box-shadow:0 18px 50px rgba(15,23,42,.25)}
+.sb-gate-card h2{margin:0 0 8px;font-size:20px}
+.sb-gate-card p{margin:0 0 14px;color:#475569;line-height:1.45}
+.sb-gate-card .ok{color:#166534;font-weight:800}
+.sb-gate-card .bad{color:#991b1b;font-weight:800}
 @media(max-width:767.98px){
   .sync-pill{margin-left:auto;position:relative;z-index:2}
 }
@@ -1136,6 +1143,13 @@ html.qt-preview-open,html.qt-preview-open body{overflow:hidden}
 </head>
 <body>
 <div id="login"></div>
+<div id="sbGate" class="sb-gate" role="alertdialog" aria-live="assertive" aria-modal="true">
+  <div class="sb-gate-card">
+    <h2 id="sbGateTitle">Đang kết nối Supabase</h2>
+    <p id="sbGateText">Phần mềm chỉ cho làm việc khi đã kết nối và đồng bộ với Supabase.</p>
+    <button type="button" class="btn btn-primary" id="sbGateRetry" style="display:none">Thử kết nối lại</button>
+  </div>
+</div>
 <div id="app">
   <div class="sidebar-overlay" id="sbOverlay"></div>
   <aside class="sidebar" id="sidebar"></aside>
@@ -4126,14 +4140,18 @@ function applyDBPayload(data){
       const gone=new Set([...(DB.deletedQuoteCodes||[]), ...(data.deletedQuoteCodes||[])].map(c=>String(c||'').trim()).filter(Boolean));
       const local=(DB.quotes||[]).filter(q=>q&&String(q.code||'').trim()&&!gone.has(String(q.code||'').trim()));
       const incoming=(data.quotes||[]).filter(q=>q&&String(q.code||'').trim()&&!gone.has(String(q.code||'').trim()));
+      // Cloud rỗng trong khi máy còn đơn: không xóa danh sách local.
+      if(!incoming.length && local.length){
+        console.warn('Doanh số cloud rỗng — giữ', local.length, 'đơn trên máy');
+        return;
+      }
       const byCode=new Map(local.map(q=>[String(q.code).trim(), q]));
       const merged=incoming.map(q=>{
         const code=String(q.code||'').trim();
         const prev=byCode.get(code);
         if(!prev) return q;
-        const chosen=quotePrefer(prev, q);
-        if(chosen===prev) return prev;
         const base=_syncBase&&_syncBase.quotes?_syncBase.quotes[code]:null;
+        // Chỉ giữ bản trên máy khi máy này vừa sửa mà chưa đẩy lên. Còn lại lấy đúng bản Supabase.
         if(base!=null && base!==syncHash(prev)) return prev;
         ['nv','cus','phone','addr','note','coHoi','total','paid','deposit','debt','date','status','monthLabel','source','cat','catLabel','commission'].forEach(f=>{
           const pv=prev[f], rv=q[f];
@@ -5459,6 +5477,53 @@ async function fetchErpSyncStamp(){
 }
 
 let _syncPillTimer=null;
+let _sbGateReady=false;
+let _sbGateRetryTimer=null;
+function showSupabaseGate(state){
+  const gate=document.getElementById('sbGate');
+  const title=document.getElementById('sbGateTitle');
+  const text=document.getElementById('sbGateText');
+  const retry=document.getElementById('sbGateRetry');
+  if(!gate||!title||!text) return;
+  gate.classList.add('on');
+  if(retry) retry.style.display=state==='fail'?'inline-flex':'none';
+  if(state==='ok'){
+    title.innerHTML='<span class="ok">Đã kết nối Supabase</span>';
+    text.textContent='Dữ liệu đã đồng bộ. Có thể làm việc. Mỗi lần lưu sẽ được đẩy lên Supabase ngay.';
+    _sbGateReady=true;
+    setTimeout(()=>{ if(_sbGateReady) gate.classList.remove('on'); }, 1400);
+    return;
+  }
+  _sbGateReady=false;
+  if(state==='fail'){
+    title.innerHTML='<span class="bad">Chưa kết nối được Supabase</span>';
+    text.textContent='Chưa đồng bộ được dữ liệu. Phần mềm tạm khóa để không lưu lệch. Kiểm tra mạng rồi bấm Thử kết nối lại.';
+    return;
+  }
+  title.textContent='Đang kết nối Supabase';
+  text.textContent='Đang tải dữ liệu mới nhất. Chỉ khi kết nối được mới vào làm việc.';
+}
+async function pingSupabase(){
+  if(!sb||!SB_USER) return false;
+  try{
+    const session=await sb.auth.getSession();
+    if(!session||!session.data||!session.data.session) return false;
+    const probe=await sb.from('erp_seq').select('id').eq('id','main').maybeSingle();
+    return !probe.error;
+  }catch(e){
+    return false;
+  }
+}
+function bindSupabaseGateRetry(){
+  const retry=document.getElementById('sbGateRetry');
+  if(!retry||retry.dataset.bound) return;
+  retry.dataset.bound='1';
+  retry.onclick=()=>{
+    showSupabaseGate('connecting');
+    if(ME) enterApp(ME,{route:ROUTE||''});
+    else location.reload();
+  };
+}
 function paintSyncPill(state){
   const el=document.getElementById('syncPill');
   if(!el) return;
@@ -5472,7 +5537,10 @@ function paintSyncPill(state){
   }else if(state==='ok'){
     el.className='sync-pill on ok';
     el.textContent='Đã lưu máy chủ';
-    _syncPillTimer=setTimeout(()=>{ el.className='sync-pill'; el.textContent=''; }, 1200);
+    _syncPillTimer=setTimeout(()=>{ paintSyncPill('idle'); }, 1200);
+  }else if(SB_USER){
+    el.className='sync-pill on ok';
+    el.textContent='Đã kết nối Supabase';
   }else{
     el.className='sync-pill';
     el.textContent='';
@@ -5598,7 +5666,11 @@ async function softCloudSync(reason){
         _unackedPushAt=now;
       }
       if(unacked>0) markDBDirty();
-      return !!(await flushPushDB());
+      const pushed=!!(await flushPushDB());
+      if(!pushed){
+        if(!(await pingSupabase())) showSupabaseGate('fail');
+        return false;
+      }
     }
     if(dirty&&!_syncBase){
       await pullDBFromSupabase();
@@ -5614,8 +5686,10 @@ async function softCloudSync(reason){
       // Không dựng lại trang khi đang gõ hoặc đang mở phiếu. Báo giá đang soạn giữ nguyên.
       if(r && r!=='quote-new' && !uiBusyEditing()) refreshCurrentPage();
       try{ renderSidebar(); }catch(e){}
+      paintSyncPill('idle');
       return true;
     }
+    if(!(await pingSupabase())) showSupabaseGate('fail');
     return false;
   }catch(e){
     console.warn('softCloudSync', reason, e);
@@ -5854,13 +5928,7 @@ saveDB=function(){
   scheduleSheetBackup();
   flushLocalDB();
   if(SB_READY&&SB_USER) schedulePushDB(true);
-  else if(SB_READY&&!SB_USER){
-    // Đang "Chỉ local" — cảnh báo một lần mỗi phiên thao tác
-    if(!window._warnedLocalOnly){
-      window._warnedLocalOnly=true;
-      toast('Chưa có phiên Sync Supabase — dữ liệu chỉ lưu trên máy này. Đăng xuất rồi đăng nhập lại.','bad');
-    }
-  }
+  else showSupabaseGate('fail');
 };
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='hidden'){
@@ -5990,12 +6058,16 @@ async function enterApp(u, opt){
   ME={...u, role};
   saveAppSession(ME);
   window._warnedLocalOnly=false;
+  bindSupabaseGateRetry();
   $('#login').style.display='none';
-  $('#app').style.display='block';
-  // Hiện UI ngay với dữ liệu local — đồng bộ cloud chạy nền
+  $('#app').style.display='none';
+  showSupabaseGate('connecting');
+  if(!SB_READY||!SB_USER||!(await pingSupabase())){
+    showSupabaseGate('fail');
+    return;
+  }
   let r=opt.route||routeFromUrl()||'';
   if(!r||!routeAllowed(r)) r=defaultRouteForRole();
-  go(r,{replace:true});
   if(SB_READY&&SB_USER){
     startLiveSync();
     // Có thay đổi chưa đẩy lên cloud → PUSH TRƯỚC; nếu push lỗi thì KHÔNG pull (tránh đè mất bản mới)
@@ -6015,11 +6087,21 @@ async function enterApp(u, opt){
       try{
         if(applyNgocBinhOrders()){ saveDB(); schedulePushDB(true); }
       }catch(e){ console.warn('ngoc binh', e); }
-      renderPage();
-      try{ renderSidebar(); }catch(e){}
+      if(!(await pingSupabase())){
+        showSupabaseGate('fail');
+        return;
+      }
+      $('#app').style.display='block';
+      go(r,{replace:true});
+      showSupabaseGate('ok');
+      paintSyncPill('idle');
       scheduleSheetBackup();
     }else{
     const ok=await pullDBFromSupabase();
+    if(!ok){
+      showSupabaseGate('fail');
+      return;
+    }
     const restored=mergeSeedCatalog();
     const exVatN=applyEquipPricesExVatOnce();
     const seedPriceN=applySeedCatalogPricesOnce();
@@ -6081,32 +6163,15 @@ async function enterApp(u, opt){
     }
     _localSyncStamp=await fetchErpSyncStamp();
     if(ordAdded>0) toast('Đã nhập '+ordAdded+' đơn hàng từ Excel','ok');
-    renderPage();
-    try{ renderSidebar(); }catch(e){}
+    $('#app').style.display='block';
+    go(r,{replace:true});
+    showSupabaseGate('ok');
+    paintSyncPill('idle');
     scheduleSheetBackup();
     }
   }else{
-    _kdAvailHydrated=true;
-    const restored=mergeSeedCatalog();
-    const exVatN=applyEquipPricesExVatOnce();
-    const seedPriceN=applySeedCatalogPricesOnce();
-    const assetN=applyAssetSheetOnce();
-    const stockN=applyStockSheetOnce();
-    const userN=applyUserAccountSeedOnce();
-    const testKdN=applyTestKdAccountsOnce();
-    const mienTayN=applyMienTayKdAccountOnce();
-    const vinhN=applyTranVinhOnce();
-    const inboundN=applyTestInboundOnce();
-    refreshSessionRole();
-    const brandFixedOffline=normalizeCatalogBrands();
-    if(restored>0||brandFixedOffline>0||exVatN>0||seedPriceN>0||assetN>0||stockN>0||userN>0||testKdN>0||mienTayN>0||vinhN>0||inboundN>0){ applyPimgToDB(); _saveDB(); }
-    const ordAdded=await ensureExcelOrders();
-    const ngocN=applyNgocBinhOrders();
-    const ordPruned=pruneQuotesMissingNv();
-    if(ordAdded>0||ordPruned>0||ngocN>0) _saveDB();
-    if(ordAdded>0) toast('Đã nhập '+ordAdded+' đơn hàng từ Excel','ok');
-    if(restored>0||ordAdded>0||ordPruned>0||ngocN>0||exVatN>0||seedPriceN>0||assetN>0||stockN>0||userN>0||testKdN>0||mienTayN>0||vinhN>0||inboundN>0) renderPage();
-    scheduleSheetBackup();
+    showSupabaseGate('fail');
+    return;
   }
 }
 
@@ -6425,7 +6490,7 @@ function go(r, opt){
   if(r==='dev-pump') r='dev-inverter';
   if(r==='trans') r='trans-in';
   if(!routeAllowed(r)) r=defaultRouteForRole();
-  // CRM mở mọi tháng. Doanh số mở đúng tháng hiện tại theo lịch Việt Nam.
+  // CRM và Doanh số mở đúng tháng hiện tại theo lịch Việt Nam. Dữ liệu tháng khác vẫn còn, chọn Tất cả tháng để xem.
   if(r==='crm') crmSnapVnMonthFilter();
   if(r==='customers') orderSnapCurrentMonth();
   ROUTE=r;
@@ -9732,11 +9797,10 @@ function quoteEditedAt(q){
 function quotePrefer(local, remote){
   if(!local) return remote;
   if(!remote) return local;
-  const lt=Number(local.total)||0, rt=Number(remote.total)||0;
-  if(lt!==rt) return lt>rt?local:remote;
-  const le=quoteEditedAt(local), re=quoteEditedAt(remote);
-  if(le!==re) return le>re?local:remote;
-  return local;
+  const code=String(local.code||remote.code||'').trim();
+  const base=_syncBase&&_syncBase.quotes&&code?_syncBase.quotes[code]:null;
+  if(base!=null && base!==syncHash(local)) return local;
+  return remote;
 }
 function quoteDateParts(q){
   const s=(q.date||'').slice(0,10);
@@ -9837,7 +9901,6 @@ function sortOrderRowsNewestFirst(list){
 function filteredQuotes(){
   const qtxt=qFilter.q.toLowerCase().trim();
   const rows=DB.quotes.filter(q=>{
-    if(!hasOrderStaff(q)) return false;
     if(!canViewOrder(q)) return false;
     if(!qtxt){
       const p=quoteDateParts(q);
@@ -11326,14 +11389,16 @@ function crmVnMonth(){
   return crmVnCalendar().m;
 }
 function crmSnapVnMonthFilter(){
-  crmFilter.y='';
-  crmFilter.m='';
+  const cal=crmVnCalendar();
+  crmFilter.y=cal.y;
+  crmFilter.m=cal.m;
   crmPage=1;
 }
-let crmFilter={q:'',y:'',m:'',owner:'',source:'',status:''};
+const _crmVn0=crmVnCalendar();
+let crmFilter={q:'',y:_crmVn0.y,m:_crmVn0.m,owner:'',source:'',status:''};
 let crmRegionTab='all';
 let crmRegionTabReady=false;
-let crmStatsOpen=true;
+let crmStatsOpen=false;
 let crmPage=1;
 const CRM_PAGE_SIZE=50;
 function crmDateKey(raw){
@@ -12584,7 +12649,7 @@ function pageCrm(){
   if(crmFilter.owner && !owners.some(n=>orderStaffNameKey(n)===orderStaffNameKey(crmFilter.owner))) crmFilter.owner='';
   return `${kdFreeBoardHtml()}<div class="page-head"><div class="page-title">Khách hàng CRM</div>
     <button class="btn btn-primary" id="crmAdd">${I.plus} Thêm khách hàng</button></div>
-  <div class="page-sub" style="margin:-8px 0 16px">Telesales thêm khách thì mọi tài khoản đều thấy, cả HCM và Miền Tây. Không giấu khách của telesale khác. Tab khu vực chỉ để lọc khi cần.</div>
+  <div class="page-sub" style="margin:-8px 0 16px">Mặc định hiện tháng hiện tại. Chọn Tất cả tháng để xem lại khách cũ. Tìm số điện thoại vẫn tìm mọi tháng. Khách telesale thêm thì mọi tài khoản đều thấy.</div>
   <div class="stk-tabs" role="tablist" data-crm-region-tabs="1">
     <button type="button" class="stk-tab ${crmRegionTab==='all'||(!crmRegionTab)?'active':''}" data-crm-region="all" role="tab" aria-selected="${crmRegionTab!=='hcm'&&crmRegionTab!=='mien_tay'}">Tất cả</button>
     <button type="button" class="stk-tab ${crmRegionTab==='hcm'?'active':''}" data-crm-region="hcm" role="tab" aria-selected="${crmRegionTab==='hcm'}">data HCM</button>
