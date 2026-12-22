@@ -7535,8 +7535,9 @@ function applyQuoteQtyFormulas(c){
   setBy(QT.nhanCong,/Lắp đặt pin và vận hành/i,r=>{
     setQty(r, 1);
     const prevBasis=r.laborBasis!=null&&r.laborBasis!==''?+r.laborBasis:null;
-    // Giá đã gõ tay được giữ nguyên khi đổi kWp và khi xuất preview/PDF. Không còn giá sàn.
-    if(!_qtPriceLockInit && !r.priceManual && prevBasis==null && r.price!=null && r.price!=='' && +r.price!==+laborPrice) r.priceManual=true;
+    // Đổi số tấm pin thì công suất đổi, tiền lắp đặt phải tính lại theo công thức.
+    // Giá gõ tay chỉ giữ khi số tấm / công suất chưa đổi.
+    if(prevBasis==null || +prevBasis!==+laborPrice) delete r.priceManual;
     r.minPrice=null;
     r.laborBasis=laborPrice;
     delete r.laborKwp;
@@ -7604,6 +7605,8 @@ function syncQuoteDepsFromPanelCount(n){
   (QT.phuKien||[]).forEach(r=>{ if(isKwpMountRow(r)) delete r.qtyManual; });
   applyQuoteQtyFormulas({n,kwp,pn:base.pn,inv:base.inv});
   syncQuoteDepInputs();
+  const ncItem=QT.items&&QT.items.find(x=>x&&x._nc);
+  if(ncItem) ncItem.price=qtRowSum(QT.nhanCong,'nc');
   return{n,kwp};
 }
 const price=(o, kind)=>{
