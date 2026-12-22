@@ -4151,8 +4151,8 @@ function applyDBPayload(data){
         const prev=byCode.get(code);
         if(!prev) return q;
         const base=_syncBase&&_syncBase.quotes?_syncBase.quotes[code]:null;
-        // Chỉ giữ bản trên máy khi máy này vừa sửa mà chưa đẩy lên. Còn lại lấy đúng bản Supabase.
-        if(base!=null && base!==syncHash(prev)) return prev;
+        // Giữ bản máy chỉ khi vừa sửa và chưa đẩy xong. Máy chưa có mốc đồng bộ thì lấy bản Supabase.
+        if(base!=null && base!==syncHash(prev) && isDBDirty()) return prev;
         ['nv','cus','phone','addr','note','coHoi','total','paid','deposit','debt','date','status','monthLabel','source','cat','catLabel','commission'].forEach(f=>{
           const pv=prev[f], rv=q[f];
           const pEmpty=pv==null||String(pv).trim()==='';
@@ -5470,9 +5470,15 @@ function toastSaveFailed(err){
 async function fetchErpSyncStamp(){
   if(!sb||!SB_USER) return '';
   try{
-    const {data,error}=await sb.from('erp_seq').select('updated_at,q,t,u,p').eq('id','main').maybeSingle();
-    if(error||!data) return '';
-    return [data.updated_at,data.q,data.t,data.u,data.p].join('|');
+    const [seq, quote, crm]=await Promise.all([
+      sb.from('erp_seq').select('updated_at,q,t,u,p').eq('id','main').maybeSingle(),
+      sb.from('quotes').select('updated_at').order('updated_at',{ascending:false}).limit(1),
+      sb.from('crm_leads').select('updated_at').order('updated_at',{ascending:false}).limit(1)
+    ]);
+    if(seq.error||!seq.data) return '';
+    const quoteAt=quote&&quote.data&&quote.data[0]?quote.data[0].updated_at:'';
+    const crmAt=crm&&crm.data&&crm.data[0]?crm.data[0].updated_at:'';
+    return [seq.data.updated_at,seq.data.q,seq.data.t,seq.data.u,seq.data.p,quoteAt,crmAt].join('|');
   }catch(e){ return ''; }
 }
 
@@ -5667,8 +5673,8 @@ async function softCloudSync(reason){
       }
       if(unacked>0) markDBDirty();
       const pushed=!!(await flushPushDB());
-      if(!pushed){
-        if(!(await pingSupabase())) showSupabaseGate('fail');
+      if(!pushed && !(await pingSupabase())){
+        showSupabaseGate('fail');
         return false;
       }
     }
@@ -5678,7 +5684,7 @@ async function softCloudSync(reason){
       return false;
     }
     const stamp=await fetchErpSyncStamp();
-    if(stamp && stamp===_localSyncStamp) return true;
+    if(stamp && stamp===_localSyncStamp && !isDBDirty()) return true;
     const ok=await pullDBFromSupabase();
     if(ok){
       _localSyncStamp=await fetchErpSyncStamp()||stamp;
@@ -6071,32 +6077,12 @@ async function enterApp(u, opt){
   if(SB_READY&&SB_USER){
     startLiveSync();
     // Có thay đổi chưa đẩy lên cloud → PUSH TRƯỚC; nếu push lỗi thì KHÔNG pull (tránh đè mất bản mới)
-    let skipPull=false;
     if(isDBDirty()&&_syncBase){
       try{ await sb.auth.refreshSession(); }catch(e){}
       const pushed=await flushPushDB();
-      if(!pushed){
-        // Giữ dữ liệu trên máy, thử đẩy lại nền. Không hiện banner cam.
-        skipPull=true;
-        setTimeout(()=>{ softCloudSync('quiet-retry'); }, 2500);
-      }
+      if(!pushed) setTimeout(()=>{ softCloudSync('quiet-retry'); }, 2500);
     }
-    if(skipPull){
-      _kdAvailHydrated=true;
-      applyPimgToDB();
-      try{
-        if(applyNgocBinhOrders()){ saveDB(); schedulePushDB(true); }
-      }catch(e){ console.warn('ngoc binh', e); }
-      if(!(await pingSupabase())){
-        showSupabaseGate('fail');
-        return;
-      }
-      $('#app').style.display='block';
-      go(r,{replace:true});
-      showSupabaseGate('ok');
-      paintSyncPill('idle');
-      scheduleSheetBackup();
-    }else{
+    {
     const ok=await pullDBFromSupabase();
     if(!ok){
       showSupabaseGate('fail');
@@ -6493,6 +6479,7 @@ function go(r, opt){
   // CRM và Doanh số mở đúng tháng hiện tại theo lịch Việt Nam. Dữ liệu tháng khác vẫn còn, chọn Tất cả tháng để xem.
   if(r==='crm') crmSnapVnMonthFilter();
   if(r==='customers') orderSnapCurrentMonth();
+  if((r==='crm'||r==='customers') && SB_READY && SB_USER) setTimeout(()=>{ softCloudSync('open-'+r); }, 0);
   ROUTE=r;
   devSelected.clear();userSelected.clear();
   document.body.classList.remove('mob-open');
@@ -9799,7 +9786,7 @@ function quotePrefer(local, remote){
   if(!remote) return local;
   const code=String(local.code||remote.code||'').trim();
   const base=_syncBase&&_syncBase.quotes&&code?_syncBase.quotes[code]:null;
-  if(base!=null && base!==syncHash(local)) return local;
+  if(base!=null && base!==syncHash(local) && isDBDirty()) return local;
   return remote;
 }
 function quoteDateParts(q){
