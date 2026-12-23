@@ -3736,6 +3736,7 @@ function applyPimgToDB(){
 applyPimgToDB();
 let devSelected=new Set();
 let userSelected=new Set();
+let userQ='';
 
 /* ---------------- LOGIN ---------------- */
 
@@ -10148,10 +10149,10 @@ function orderKpiEditYm(){
   const m=String(orderKpiEditM||qFilter.m||(new Date().getMonth()+1)).padStart(2,'0');
   return {y,m,id:y+'-'+m};
 }
-function orderKpiRead(name){
+function orderKpiRead(name, keyOpt){
   const store=DB.settings&&DB.settings.orderKpi;
   if(!store||typeof store!=='object'||Array.isArray(store)) return {def:0,months:{}};
-  const key=orderKpiStorageKey(name)||orderNvKey(name);
+  const key=String(keyOpt||'').trim()||orderKpiStorageKey(name)||orderNvKey(name);
   let raw=store[key];
   if(raw==null && (key==='xuân thanh'||key==='nguyễn xuân thanh thanh'||orderKpiIsThanhPerson(name))){
     raw=store['nguyễn xuân thanh thanh']||store['xuân thanh']||store['anh thanh']||store[key];
@@ -10180,10 +10181,10 @@ function orderKpiRead(name){
   }
   return primary;
 }
-function orderKpiTarget(name, ym){
+function orderKpiTarget(name, ym, keyOpt){
   const pinned=ym?orderKpiThanhMonth(ym):null;
   if(pinned!=null && orderKpiIsThanhPerson(name)) return pinned;
-  const rec=orderKpiRead(name);
+  const rec=orderKpiRead(name, keyOpt);
   if(ym && rec.months && Object.prototype.hasOwnProperty.call(rec.months, ym)) return Math.max(0, +rec.months[ym]||0);
   if(rec.def>0) return rec.def;
   return ORDER_KPI_DEFAULT;
@@ -10236,8 +10237,8 @@ function orderKpiRows(orders){
   });
   return [...map.values()].map(p=>{
     let target=0;
-    if(p.months.size) p.months.forEach(ym=>{ target+=orderKpiTarget(p.name, ym); });
-    else target=orderKpiTarget(p.name);
+    if(p.months.size) p.months.forEach(ym=>{ target+=orderKpiTarget(p.name, ym, p.key); });
+    else target=orderKpiTarget(p.name, '', p.key);
     return {name:p.name,key:p.key,sum:p.sum,target,pct:target>0?(p.sum/target*100):0,noKpi:!target};
   }).sort((a,b)=>b.sum-a.sum||a.name.localeCompare(b.name,'vi'));
 }
@@ -10259,7 +10260,7 @@ function orderKpiEditorPeople(){
     add(q.nv);
   });
   orderKpiExtraList().forEach(add);
-  return [...map.values()].map(p=>({...p, target:orderKpiTarget(p.name, ym.id)}))
+  return [...map.values()].map(p=>({...p, target:orderKpiTarget(p.name, ym.id, p.key)}))
     .sort((a,b)=>a.name.localeCompare(b.name,'vi'));
 }
 function orderKpiChart(orders){
@@ -13117,7 +13118,8 @@ function openCrmModal(row){
     const phoneErr=$('#crmPhoneErr');
     if(phoneErr){ phoneErr.style.display='none'; phoneErr.textContent=''; }
     if(phone){
-      const dup=findCrmByPhone(phone, isEdit?row.id:null);
+      const samePhone=isEdit && normalizeCrmPhone(phone) && normalizeCrmPhone(phone)===normalizeCrmPhone(row&&row.phone);
+      const dup=samePhone?null:findCrmByPhone(phone, isEdit?row.id:null);
       if(dup){
         const msg=crmPhoneDupMessage(dup);
         if(phoneErr){ phoneErr.textContent=msg; phoneErr.style.display='block'; }
@@ -14954,8 +14956,8 @@ function pageTrans(){
       <option value="on" ${trF.st==='on'?'selected':''}>Hoạt động</option><option value="off" ${trF.st==='off'?'selected':''}>Đã hủy</option></select>
   </div>
   <div class="tbl-card"><div class="tbl-wrap${kind==='in'?' in-slip':''}"><table class="in-tbl${kind==='in'?' in-tbl-in':''}">
-    <colgroup><col class="in-c-date"><col class="in-c-name"><col class="in-c-series"><col class="in-c-unit"><col class="in-c-qty"><col class="in-c-party">${kind==='out'?'<col class="in-c-kh">':''}<col class="in-c-bh"><col class="in-c-cocq"></colgroup>
-    <thead><tr><th>Ngày tháng năm</th><th>Sản phẩm</th><th>${outBh?'Số series':'Số Series'}</th><th class="in-tight in-mid">Đơn vị</th><th class="num in-tight in-mid">Số lượng</th><th class="in-tight in-mid">Nhà CC</th>${kind==='out'?'<th class="in-tight in-mid">KH</th>':''}<th class="in-tight in-mid">Bảo hành (tháng)</th><th class="in-mid">COCQ</th></tr></thead>
+    <colgroup><col class="in-c-date"><col class="in-c-name"><col class="in-c-series"><col class="in-c-unit"><col class="in-c-qty"><col class="in-c-party">${kind==='out'?'<col class="in-c-kh">':''}<col class="in-c-bh"><col class="in-c-cocq">${kind==='in'?'<col class="in-c-edit">':''}</colgroup>
+    <thead><tr><th>Ngày tháng năm</th><th>Sản phẩm</th><th>${outBh?'Số series':'Số Series'}</th><th class="in-tight in-mid">Đơn vị</th><th class="num in-tight in-mid">Số lượng</th><th class="in-tight in-mid">Nhà CC</th>${kind==='out'?'<th class="in-tight in-mid">KH</th>':''}<th class="in-tight in-mid">Bảo hành (tháng)</th><th class="in-mid">COCQ</th>${kind==='in'?'<th class="in-mid">Chỉnh sửa</th>':''}</tr></thead>
     <tbody>${rows.length?rows.map(t=>{
       const src=kind==='out'?outboundInboundSource(t):t;
       const supplier=kind==='out'?outboundSupplierText(t):String(t.party||'');
@@ -14965,7 +14967,7 @@ function pageTrans(){
       const unitCat=(catalogProductForStock({cat:t.cat,id:t.pid,name:t.name})||{}).unit||'';
       const unit=kind==='out'?(unitNow!=='—'?unitNow:(unitFromIn!=='—'?unitFromIn:(unitCat||'—'))):unitNow;
       const series=t.series||(src&&src.series)||'';
-      return `<tr>
+      return `<tr data-in-edit="${kind==='in'?esc(String(t.id)):''}">
       <td class="mono">${esc(inboundDateText(t.date))}${outBh?`<div style="margin-top:6px"><button type="button" class="cocq-btn" data-xk-pdf="${esc(String(t.id))}">Phiếu PDF</button></div>`:''}${canPost?`<div style="margin-top:6px"><button type="button" class="cocq-btn" data-tr-del="${esc(String(t.id))}">Xóa</button></div>`:''}</td>
       <td class="in-name"><div>${esc(strip(t.name))}</div><div style="color:var(--muted);font-size:12.5px">${CAT[t.cat]||''}</div></td>
       <td class="mono in-series">${series?esc(series):'<span style="color:var(--muted)">—</span>'}</td>
@@ -14975,8 +14977,9 @@ function pageTrans(){
       ${kind==='out'?`<td class="in-tight in-mid"><div>${esc(buyer||'—')}</div>${t.partyPhone?`<div class="mono" style="color:var(--muted);font-size:12.5px">${esc(t.partyPhone)}</div>`:''}${t.partyAddr?`<div style="color:var(--muted);font-size:12.5px">${esc(t.partyAddr)}</div>`:''}</td>`:''}
       <td class="in-tight in-mid">${esc(warehouseBhText(kind==='out'?(t.bhMonths!=null&&t.bhMonths!==''?t:(src||t)):t))}</td>
       ${cocqCellHtml(cocqFilesList(t).length?t:(src||t), {readOnly:kind==='out'})}
+      ${kind==='in'?`<td class="in-mid">${canPost?`<button type="button" class="cocq-btn" data-in-edit-btn="${esc(String(t.id))}">Chỉnh sửa</button>`:'—'}</td>`:''}
     </tr>`;
-    }).join(''):`<tr><td colspan="${kind==='out'?9:8}" class="empty">${emptyMsg}</td></tr>`}</tbody>
+    }).join(''):`<tr><td colspan="${kind==='out'?9:10}" class="empty">${emptyMsg}</td></tr>`}</tbody>
   </table></div></div>`;
 }
 function stockRowLinked(t){
@@ -15138,6 +15141,22 @@ function bindTrans(){
       if(f) await importTransFromExcelFile(f);
     };
   }
+  const openInboundEdit=id=>{
+    if(!canPostWarehouse()){ toast('Chỉ Kho, Admin hoặc Kế toán được sửa phiếu kho','bad'); return; }
+    const t=(DB.trans||[]).find(x=>x&&String(x.id)===String(id));
+    if(t&&t.kind==='in') transModal(t);
+  };
+  $('#main').querySelectorAll('[data-in-edit-btn]').forEach(b=>b.onclick=e=>{
+    e.stopPropagation();
+    openInboundEdit(b.dataset.inEditBtn);
+  });
+  $('#main').querySelectorAll('tr[data-in-edit]').forEach(tr=>{
+    if(!tr.dataset.inEdit) return;
+    tr.ondblclick=e=>{
+      if(e.target.closest('button')||e.target.closest('input')||e.target.closest('a')||e.target.closest('label')) return;
+      openInboundEdit(tr.dataset.inEdit);
+    };
+  });
   $('#main').querySelectorAll('[data-et]').forEach(b=>b.onclick=()=>transModal(DB.trans.find(t=>t.id==b.dataset.et)));
   $('#main').querySelectorAll('[data-vt]').forEach(b=>b.onclick=()=>{
     const t=DB.trans.find(x=>x.id==b.dataset.vt);
@@ -15797,7 +15816,8 @@ function transModal(t){
     const startNew=!!newPrefill;
     const bhShown=t&&t.bhMonths!=null&&t.bhMonths!==''?groupAmountInput(Math.max(0, Math.round(Number(t.bhMonths)||0)),{decimal:false}):'';
     const partyOpts=inboundSupplierOptions(t&&t.party).map(n=>`<option value="${esc(n)}" ${String(t&&t.party||'').trim().toLowerCase()===n.toLowerCase()?'selected':''}>${esc(n)}</option>`).join('');
-    openModal(kind==='in'?'Tạo phiếu nhập kho':'Tạo phiếu xuất kho',`
+    openModal(edit?'Sửa phiếu nhập kho':(kind==='in'?'Tạo phiếu nhập kho':'Tạo phiếu xuất kho'),`
+      <div class="field"><label>Ngày tháng năm</label><input class="inp" id="tDate" type="date" value="${esc(String((t&&t.date)||'').slice(0,10))}"></div>
       <div class="field"><label>Loại sản phẩm</label><select class="sel" style="width:100%" id="tCat">
         ${Object.keys(CAT).filter(k=>k!=='service').map(k=>`<option value="${k}" ${cat===k?'selected':''}>${CAT[k]}</option>`).join('')}</select></div>
       <div class="field" id="tProdField" ${startNew?'hidden':''}><label>Sản phẩm</label>
@@ -15866,6 +15886,8 @@ function transModal(t){
             delete obj.cocqFile;
           }
         }
+        const dateEl=$('#tDate');
+        if(dateEl&&dateEl.value) obj.date=dateEl.value+(String(obj.date||'').slice(10)||'T00:00');
         if(!edit)DB.trans.unshift(obj);
         applyStock(obj,1);
         if(custom){
@@ -15882,7 +15904,7 @@ function transModal(t){
             if(s){ obj.stockId=s.id; obj.pid=s.id; }
           }else if(obj.stockId!=null) obj.pid=obj.stockId;
         }
-        toast('Đã nhập kho '+qty+' '+strip(p.name),'ok');
+        toast(edit?'Đã sửa phiếu nhập':'Đã nhập kho '+qty+' '+strip(p.name),'ok');
         saveDB();renderPage();return true;},
       {okClass:kind==='in'?'btn-green':'btn-primary',cancel:'Đóng'});
     const catalogBhMonths=p=>{
@@ -16502,8 +16524,18 @@ function companyStaffCount(){
 function pageUsers(){
   pruneTombstonedUsersLocal();
   const canMut=canManageUsers();
+  const q=String(userQ||'').trim().toLowerCase();
+  const qDigits=q.replace(/\D/g,'');
+  const shown=(DB.users||[]).filter(u=>{
+    if(!q) return true;
+    const name=String(u&&u.name||'').toLowerCase();
+    const email=String(u&&u.email||'').toLowerCase();
+    const phone=String(u&&u.phone||'');
+    if(name.includes(q)||email.includes(q)||phone.toLowerCase().includes(q)) return true;
+    return !!(qDigits && phone.replace(/\D/g,'').includes(qDigits));
+  });
   const nSel=[...userSelected].filter(id=>DB.users.some(u=>String(u.id)===String(id))).length;
-  const allOn=DB.users.length>0&&DB.users.every(u=>userSelected.has(String(u.id)));
+  const allOn=shown.length>0&&shown.every(u=>userSelected.has(String(u.id)));
   const headN=companyStaffCount();
   return `<div class="page-head users-head">
     <div class="users-title-row">
@@ -16514,21 +16546,29 @@ function pageUsers(){
       <button class="btn btn-danger" id="uDelSel" ${nSel?'':'disabled'}>${I.trash} Xóa tài khoản (${nSel})</button>
       <button class="btn btn-primary" id="uAdd">${I.plus} Thêm người dùng</button>
     </div>`:''}</div>
+  <div class="search" style="margin:0 0 12px">${I.search}<input class="inp" id="userQ" placeholder="Tìm tên, email hoặc SĐT" value="${esc(userQ)}" autocomplete="off"></div>
   <div class="tbl-card"><div class="tbl-wrap"><table>
     <thead><tr>
       ${canMut?`<th class="chk-col"><input type="checkbox" id="uChkAll" title="Chọn tất cả" ${allOn?'checked':''}></th>`:''}
       <th>Tên</th><th>Hình ảnh</th><th>Email</th><th>SĐT</th><th>Vai trò</th><th>Trạng thái</th>${canMut?'<th style="width:130px">Thao tác</th>':''}</tr></thead>
-    <tbody>${DB.users.map(u=>`<tr class="${u.active?'':'locked'}">
+    <tbody>${shown.length?shown.map(u=>`<tr class="${u.active?'':'locked'}">
       ${canMut?`<td class="chk-col"><input type="checkbox" data-uchk="${u.id}" ${userSelected.has(String(u.id))?'checked':''}></td>`:''}
       <td class="${canMut?'u-ed':''}" ${canMut?`data-uid="${u.id}" data-ufield="name" title="Nhấp đúp để sửa"`:''}><b>${esc(u.name)}</b></td><td><div class="u-photo">${userAvatarInner(u)}</div></td><td class="${canMut?'u-ed':''}" style="color:var(--muted)" ${canMut?`data-uid="${u.id}" data-ufield="email" title="Nhấp đúp để sửa"`:''}>${esc(u.email)}</td><td class="mono ${canMut?'u-ed':''}" ${canMut?`data-uid="${u.id}" data-ufield="phone" title="Nhấp đúp để sửa"`:''}>${esc(u.phone)}</td>
       <td class="${canMut?'u-ed':''}" ${canMut?`data-uid="${u.id}" data-ufield="role" title="Nhấp đúp để sửa"`:''}><span class="pill ${roleMeta(u).c}">${I.shield} ${roleMeta(u).t}</span></td>
       <td class="${u.active?'st-on':'st-off'}">${u.active?'Hoạt động':'Bị khóa'}</td>
       ${canMut?`<td><div class="act"><button data-eu="${u.id}" title="Sửa">${I.pen}</button>
         <button class="${u.active?'del':'ok'}" data-lu="${u.id}" title="${u.active?'Khóa tài khoản':'Mở khóa'}">${u.active?I.ux:I.uok}</button>
-        <button class="del" data-du="${u.id}" title="Xóa tài khoản">${I.trash}</button></div></td>`:''}</tr>`).join('')}
+        <button class="del" data-du="${u.id}" title="Xóa tài khoản">${I.trash}</button></div></td>`:''}</tr>`).join(''):`<tr><td colspan="${canMut?8:6}" class="empty">Không thấy người dùng khớp tìm kiếm.</td></tr>`}
     </tbody></table></div></div>`;
 }
 function bindUsers(){
+  const search=$('#userQ');
+  if(search) search.oninput=e=>{
+    userQ=e.target.value;
+    renderPage();
+    const n=$('#userQ');
+    if(n){ n.focus(); const v=n.value; n.setSelectionRange(v.length, v.length); }
+  };
   if(!canManageUsers()) return;
   $('#uAdd').onclick=()=>userModal(null);
   const syncDelBtn=()=>{
@@ -16538,15 +16578,28 @@ function bindUsers(){
   };
   const all=$('#uChkAll');
   if(all) all.onchange=()=>{
-    if(all.checked) DB.users.forEach(u=>userSelected.add(String(u.id)));
-    else userSelected.clear();
+    const q=String(userQ||'').trim().toLowerCase();
+    const qDigits=q.replace(/\D/g,'');
+    const shown=(DB.users||[]).filter(u=>{
+      if(!q) return true;
+      const name=String(u&&u.name||'').toLowerCase();
+      const email=String(u&&u.email||'').toLowerCase();
+      const phone=String(u&&u.phone||'');
+      if(name.includes(q)||email.includes(q)||phone.toLowerCase().includes(q)) return true;
+      return !!(qDigits && phone.replace(/\D/g,'').includes(qDigits));
+    });
+    if(all.checked) shown.forEach(u=>userSelected.add(String(u.id)));
+    else shown.forEach(u=>userSelected.delete(String(u.id)));
     renderPage();
   };
   $('#main').querySelectorAll('[data-uchk]').forEach(ch=>ch.onchange=()=>{
     const id=String(ch.dataset.uchk);
     if(ch.checked) userSelected.add(id); else userSelected.delete(id);
     syncDelBtn();
-    if(all) all.checked=DB.users.length>0&&DB.users.every(u=>userSelected.has(String(u.id)));
+    if(all){
+      const boxes=[...$('#main').querySelectorAll('[data-uchk]')];
+      all.checked=boxes.length>0&&boxes.every(ch=>ch.checked);
+    }
   });
   const doDeleteIds=async (ids)=>{
     const set=new Set(ids.map(String));
