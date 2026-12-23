@@ -9758,7 +9758,7 @@ function applySalesKpiFromRevenue(){
   if(!DB.settings) DB.settings={};
   if(!DB.settings.orderKpi||typeof DB.settings.orderKpi!=='object'||Array.isArray(DB.settings.orderKpi)) DB.settings.orderKpi={};
   let changed=0;
-  const users=(DB.users||[]).filter(u=>u&&u.active!==false&&(effectiveUserRole(u)==='sales'||effectiveUserRole(u)==='sales_mien_tay'));
+  const users=(DB.users||[]).filter(u=>u&&u.active!==false&&(u.role==='sales'||u.role==='sales_mien_tay'));
   const seen=new Set();
   users.forEach(u=>{
     const key=orderKpiStorageKey(u.name)||orderStaffNameKey(u.name);
