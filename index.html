@@ -14866,7 +14866,10 @@ function pageTrans(){
       const src=kind==='out'?outboundInboundSource(t):t;
       const supplier=kind==='out'?outboundSupplierText(t):String(t.party||'');
       const buyer=kind==='out'?outboundBuyerText(t):'';
-      const unit=kind==='out'?(inboundUnitText(t)!=='—'?inboundUnitText(t):inboundUnitText(src||t)):inboundUnitText(t);
+      const unitNow=inboundUnitText(t);
+      const unitFromIn=src?inboundUnitText(src):'—';
+      const unitCat=(catalogProductForStock({cat:t.cat,id:t.pid,name:t.name})||{}).unit||'';
+      const unit=kind==='out'?(unitNow!=='—'?unitNow:(unitFromIn!=='—'?unitFromIn:(unitCat||'—'))):unitNow;
       const series=t.series||(src&&src.series)||'';
       return `<tr>
       <td class="mono">${esc(inboundDateText(t.date))}${outBh?`<div style="margin-top:6px"><button type="button" class="cocq-btn" data-xk-pdf="${esc(String(t.id))}">Phiếu PDF</button></div>`:''}${canPost?`<div style="margin-top:6px"><button type="button" class="cocq-btn" data-tr-del="${esc(String(t.id))}">Xóa</button></div>`:''}</td>
