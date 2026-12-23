@@ -6278,6 +6278,12 @@ async function syncErpInBackground(r){
     }else{
       clearDBDirty();
     }
+    const kpiN=applySalesKpiFromRevenue();
+    if(kpiN>0){
+      _saveDB();
+      needPush=true;
+      usersOnlyPush=false;
+    }
     if(ordAdded>0||ordPruned>0||ngocN>0){
       _saveDB();
       needPush=true;
@@ -6562,14 +6568,14 @@ function refreshSessionRole(){
 function renderSidebar(){
   const items=navModelForRole();
   const grp=g=>{
-    const on=OPEN[g.k]||(g.sub||[]).some(s=>s.k===ROUTE);
+    const on=!!OPEN[g.k];
     return `<div class="nav-group ${on?'open':''}">
       <button class="nav-item" data-grp="${g.k}">${I[g.i]}<span>${g.t}</span><span class="chev">${I.chev}</span></button>
       <div class="nav-sub">${g.sub.map(s=>`<button class="nav-item ${ROUTE===s.k?'active':''}" data-go="${s.k}"><span>${s.t}</span></button>`).join('')}</div></div>`;
   };
   $('#sidebar').innerHTML=`
    <div class="sb-head"><img class="sb-logo" src="assets/brand/quang-thanh-logo.png?v=1" alt="Quang Thanh Solar"></div>
-   ${kdAvailSwitchHtml()}
+  
    <nav class="sb-nav">${items.map(n=>n.sub?grp(n):
      `<button class="nav-item ${ROUTE===n.k?'active':''}" data-go="${n.k}">${I[n.i]}<span>${n.t}</span></button>`).join('')}</nav>
    <div class="sb-foot">
@@ -6577,7 +6583,14 @@ function renderSidebar(){
      <input type="file" id="sbAvatarFile" accept="image/*" hidden>
      <button class="logout" id="btnLogout">${I.out}<span>Đăng xuất</span></button>
    </div>`;
-  $('#sidebar').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>go(b.dataset.go));
+  $('#sidebar').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{
+    const grp=b.closest('.nav-group');
+    if(grp){
+      const btn=grp.querySelector('[data-grp]');
+      if(btn&&btn.dataset.grp) OPEN[btn.dataset.grp]=true;
+    }
+    go(b.dataset.go);
+  });
   $('#sidebar').querySelectorAll('[data-grp]').forEach(b=>b.onclick=()=>{
     const grp=b.parentElement;
     const isOpen=grp.classList.contains('open');
@@ -6733,6 +6746,7 @@ function kdSalesUserByName(name){
 }
 /** Telesales / Admin / Lead Telesales không chỉ định data cho nhân viên KD đang Bận. */
 function kdAssignBlocked(ownerName, previousOwner){
+  return false;
   if(!kdCanSeeAvail()) return false;
   if(typeof crmIsUnassigned==='function' && crmIsUnassigned(ownerName)) return false;
   if(!String(ownerName||'').trim()) return false;
@@ -6805,6 +6819,7 @@ function kdFreeSalesUsers(){
   return out;
 }
 function kdAvailSwitchHtml(){
+  return '';
   if(!ME||!isKdFamilyRole(effectiveUserRole(ME))) return '';
   const free=kdIsFree(ME);
   return `<div class="sb-kd">
@@ -6815,6 +6830,7 @@ function kdAvailSwitchHtml(){
   </div>`;
 }
 function kdFreeBoardHtml(){
+  return '';
   if(!kdCanSeeAvail()) return '';
   const people=kdFreeSalesUsers();
   const cards=people.length?people.map(u=>`<div class="kd-free-card" title="${esc(u.name)} đang rảnh, có thể chuyển data">
@@ -9650,7 +9666,7 @@ function orderKpiIsThanhPerson(raw){
   return false;
 }
 function orderKpiThanhMonth(ym){
-  if(ym==='2026-09'||ym==='2026-10'||ym==='2026-11') return 950000000;
+  if(ym==='2026-09') return 950000000;
   return null;
 }
 function orderKpiCoerceRec(prev){
@@ -9670,7 +9686,7 @@ function orderKpiApplyThanh950(){
   if(!DB.settings) DB.settings={};
   if(!DB.settings.orderKpi||typeof DB.settings.orderKpi!=='object'||Array.isArray(DB.settings.orderKpi)) DB.settings.orderKpi={};
   const store=DB.settings.orderKpi;
-  const yms=['2026-09','2026-10','2026-11'];
+  const yms=['2026-09'];
   const amt=950000000;
   const canon=orderKpiStorageKey('Nguyễn Xuân Thanh Thanh')||orderNvKey('Nguyễn Xuân Thanh Thanh')||'nguyễn xuân thanh thanh';
   const keys=[];
@@ -9711,7 +9727,50 @@ function orderKpiApplyThanh950(){
   });
   return changed;
 }
-/** KPI Nguyễn Xuân Thanh Thanh: 950 triệu cho tháng 9, 10, 11/2026. Tháng khác giữ nguyên. */
+/** KPI Nguyễn Xuân Thanh Thanh: 950 triệu cho tháng 9/2026. Tháng 10 và 11 lấy theo doanh số. */
+function orderKpiSalesForUserMonth(user, ym){
+  const key=orderStaffNameKey(user&&user.name);
+  if(!key) return 0;
+  let sum=0;
+  (DB.quotes||[]).forEach(q=>{
+    if(!q) return;
+    const p=quoteDateParts(q);
+    if(!p|| (p.y+'-'+p.m)!==ym) return;
+    const staff=orderFindUserForName(q.nv);
+    const staffKey=staff?orderStaffNameKey(staff.name):orderNvKey(q.nv);
+    if(staffKey===key) sum+=orderKpiRevenue(q);
+  });
+  return Math.max(0, Math.round(sum));
+}
+function applySalesKpiFromRevenue(){
+  if(!DB.settings) DB.settings={};
+  if(!DB.settings.orderKpi||typeof DB.settings.orderKpi!=='object'||Array.isArray(DB.settings.orderKpi)) DB.settings.orderKpi={};
+  let changed=0;
+  const users=(DB.users||[]).filter(u=>u&&u.active!==false&&(effectiveUserRole(u)==='sales'||effectiveUserRole(u)==='sales_mien_tay'));
+  const seen=new Set();
+  users.forEach(u=>{
+    const key=orderKpiStorageKey(u.name)||orderStaffNameKey(u.name);
+    if(!key||seen.has(key)) return;
+    seen.add(key);
+    ['2026-10','2026-11'].forEach(ym=>{
+      const want=orderKpiSalesForUserMonth(u, ym);
+      const cur=orderKpiTarget(u.name, ym);
+      if(Math.round(+cur||0)!==want){
+        orderKpiSetMonth(u.name, ym, want);
+        changed++;
+      }
+    });
+    if(orderStaffNameKey(u.name)==='trần vinh' || /trần\s*vinh/i.test(String(u.name||''))){
+      const cur=orderKpiTarget(u.name, '2026-12');
+      if(Math.round(+cur||0)!==300000000){
+        orderKpiSetMonth(u.name, '2026-12', 300000000);
+        changed++;
+      }
+    }
+  });
+  DB.settings.orderKpiSalesMatch='2026-10-11-from-sales';
+  return changed;
+}
 function ensureOrderKpiThanh950(){
   if(!DB.settings) DB.settings={};
   const prior=(ensureOrderKpiSeedOnce()|ensureOrderKpiNovFromOct())?1:0;
@@ -10256,7 +10315,7 @@ function orderKpiEditor(){
 }
 function quoteListSection(){
   mergeAnhThanhOrders();
-  if((ensureOrderKpiSeedOnce()|ensureOrderKpiNovFromOct()|ensureOrderKpiThanh950())){ try{ saveDB(); }catch(e){} }
+  if((ensureOrderKpiSeedOnce()|ensureOrderKpiNovFromOct()|ensureOrderKpiThanh950()|applySalesKpiFromRevenue())){ try{ saveDB(); }catch(e){} }
   const years=[...new Set(DB.quotes.map(q=>{
     const p=quoteDateParts(q); return p?p.y:(q.date||'').slice(0,4);
   }).filter(y=>/^\d{4}$/.test(y)))].sort((a,b)=>b-a);
@@ -14484,30 +14543,41 @@ function parseTransKind(v){
   if(/^(out|xuất|xuat|xk)/i.test(s)) return 'out';
   return '';
 }
+function transExcelSpec(kind){
+  if(kind==='out'){
+    return {
+      headers:['Ngày tháng năm','Sản phẩm','Số series','Đơn vị','Số lượng','Nhà CC','KH','Bảo hành (tháng)','COCQ'],
+      sample:['23/12/2026','SOLAX 6K','1, 2','Bộ','2','DAT','Nguyễn Văn A','84',''],
+      file:'Mau_Xuat_Kho.xlsx'
+    };
+  }
+  return {
+    headers:['Ngày tháng năm','Sản phẩm','Số Series','Đơn vị','Số lượng','Nhà CC','Bảo hành (tháng)','COCQ'],
+    sample:['23/12/2026','Tấm pin A','1, 2, 3','Tấm','3','DAT','12',''],
+    file:'Mau_Nhap_Kho.xlsx'
+  };
+}
 function downloadTransExcelTemplate(){
-  const headers=['Loại','Mã SP','Tên SP','Số lượng','Đơn giá','NCC/KH','Mã tham chiếu','Ghi chú','Ngày'];
-  const sample=[
-    ['Nhập','626','Tấm pin AXITEC 625W','10','2250000','NCC ABC','HD-001','Nhập lô 1','2026-08-18'],
-    ['Xuất','SL16','','2','47000000','Khách lẻ','BG-001','','']
-  ];
+  const kind=transPageKind()==='out'?'out':'in';
+  const spec=transExcelSpec(kind);
   (async()=>{
     const ok=await ensureXlsxLib();
     if(ok&&typeof XLSX!=='undefined'){
-      const ws=XLSX.utils.aoa_to_sheet([headers,...sample]);
-      ws['!cols']=[{wch:10},{wch:12},{wch:36},{wch:10},{wch:12},{wch:18},{wch:14},{wch:16},{wch:12}];
+      const ws=XLSX.utils.aoa_to_sheet([spec.headers, spec.sample]);
+      ws['!cols']=spec.headers.map(()=>({wch:18}));
       const wb=XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb,ws,'NhapXuatKho');
-      XLSX.writeFile(wb,'Mau_Nhap_Xuat_Kho.xlsx');
+      XLSX.utils.book_append_sheet(wb, ws, kind==='out'?'XuatKho':'NhapKho');
+      XLSX.writeFile(wb, spec.file);
       toast('Đã tải mẫu Excel','ok');
       return;
     }
-    const csv=[headers,...sample].map(r=>r.map(c=>{
+    const csv=[spec.headers, spec.sample].map(r=>r.map(c=>{
       const t=String(c??'');
       return /[",\n]/.test(t)?'"'+t.replace(/"/g,'""')+'"':t;
     }).join(',')).join('\n');
     const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'});
     const a=document.createElement('a');
-    a.href=URL.createObjectURL(blob); a.download='Mau_Nhap_Xuat_Kho.csv'; a.click();
+    a.href=URL.createObjectURL(blob); a.download=spec.file.replace(/\.xlsx$/,'.csv'); a.click();
     toast('Đã tải mẫu CSV','ok');
   })();
 }
@@ -14527,18 +14597,21 @@ function mapExcelRow(obj){
     }
     return '';
   };
-  const rawDate=get('ngay','date');
+  const rawDate=get('ngay thang nam','ngay','date');
+  const pageKind=typeof transPageKind==='function'?transPageKind():'';
   return {
-    kind:parseTransKind(get('loai','kind','type')),
+    kind:parseTransKind(get('loai','kind','type'))||pageKind,
     code:String(get('ma sp','ma san pham','ma thiet bi','code')||'').trim(),
-    name:String(get('ten sp','ten san pham','ten thiet bi','name','ten hang')||'').trim(),
+    name:String(get('san pham','ten sp','ten san pham','ten thiet bi','name','ten hang')||'').trim(),
     qty:+String(get('so luong','quantity','qty','sl')||'').replace(/[^\d.-]/g,'')||0,
     price:+String(get('don gia','unit price','price','gia')||'').replace(/[^\d.-]/g,'')||0,
-    party:String(get('ncc/kh','nha cung cap','khach hang','party','ncc')||'').trim(),
+    party:String(get('nha cc','ncc/kh','nha cung cap','party','ncc')||'').trim(),
+    customer:String(get('kh','ten kh','khach hang')||'').trim(),
     ref:String(get('ma tham chieu','tham chieu','ref')||'').trim(),
     note:String(get('ghi chu','note')||'').trim(),
     series:String(get('so series','serial','series')||'').trim(),
     unit:String(get('don vi','unit')||'').trim(),
+    bh:String(get('bao hanh (thang)','bao hanh','bh')||'').trim(),
     cocq:String(get('cocq','co cq','co/cq')||'').trim(),
     date: rawDate instanceof Date ? rawDate : String(rawDate||'').trim()
   };
@@ -14561,19 +14634,26 @@ async function importTransFromExcelFile(file){
       const r=mapExcelRow(rows[i]);
       if(!r.kind && !r.code && !r.name && !r.qty) continue;
       if(!r.kind){ fail++; errors.push('Dòng '+(i+2)+': thiếu Loại (Nhập/Xuất)'); continue; }
-      const hit=findStockProduct(r.code, r.name);
+      let hit=findStockProduct(r.code, r.name);
+      if(!hit&&r.name){
+        const stockHit=(DB.stock||[]).find(s=>s&&stockNameKey(s.name)===stockNameKey(r.name));
+        if(stockHit) hit={cat:stockHit.cat, p:{id:stockHit.id, name:stockHit.name, unit:stockHit.unit, cost:0, retail:0}};
+      }
       if(!hit){ fail++; errors.push('Dòng '+(i+2)+': không tìm thấy SP '+(r.code||r.name||'?')); continue; }
       if(r.qty<1){ fail++; errors.push('Dòng '+(i+2)+': số lượng phải ≥ 1'); continue; }
-      const price=r.price>0?r.price:(r.kind==='in'?hit.p.cost:(hit.p.retail||hit.p.price||0));
+      const price=r.price>0?r.price:0;
       if(r.kind==='out'){
-        const s=DB.stock.find(x=>x.id===hit.p.id);
+        const s=(DB.stock||[]).find(x=>x&&(String(x.id)===String(hit.p.id)||stockNameKey(x.name)===stockNameKey(hit.p.name)));
         if((s?s.qty:0)<r.qty){ fail++; errors.push('Dòng '+(i+2)+': tồn không đủ ('+(s?s.qty:0)+')'); continue; }
+        if(s) hit={cat:s.cat||hit.cat, p:{id:s.id, name:s.name, unit:s.unit, cost:0, retail:0}};
       }
       let dateStr=now.toISOString().slice(0,16);
       if(r.date){
         if(r.date instanceof Date && !isNaN(r.date)) dateStr=r.date.toISOString().slice(0,16);
         else {
-          const d=new Date(r.date);
+          const raw=String(r.date).trim();
+          const vn=raw.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+          const d=vn?new Date(+vn[3], +vn[2]-1, +vn[1]):new Date(raw);
           if(!isNaN(d)) dateStr=d.toISOString().slice(0,16);
         }
       }
@@ -14588,13 +14668,15 @@ async function importTransFromExcelFile(file){
         name:hit.p.name,
         qty:r.qty,
         series:r.series||'',
-        unit:r.kind==='in'?(r.unit||hit.p.unit||''):'',
-        cocq:r.kind==='in'?(r.cocq||''):'',
+        unit:r.unit||'',
+        cocq:r.cocq||'',
+        bhMonths:(()=>{ const n=Math.round(+String(r.bh||'').replace(/[^\d.-]/g,'')); return Number.isFinite(n)&&String(r.bh||'').trim()!==''?Math.max(0,n):null; })(),
         price,
-        party:r.party||(r.kind==='in'?'Không chọn':'Khách lẻ'),
+        party:r.kind==='out'?(r.customer||r.party||'Khách lẻ'):(r.party||'Không chọn'),
+        supplier:r.kind==='out'?(r.party||''):'',
         partyPhone:'',
         ref:r.ref||'',
-        note:r.note||('Import Excel: '+file.name)
+        note:r.note||''
       };
       if(r.kind==='in' && ROUTE==='trans-in') obj.warehouse=inWh==='bd'?'bd':'hcm';
       DB.trans.unshift(obj);
@@ -16036,8 +16118,25 @@ function warrantyBuildRow(slip, inbound, outbound, key){
     customer:warrantyBlankText(ship&&ship.party),
     supplier:warrantyBlankText(inbound&&inbound.party),
     warranty:warrantyBlankText(warranty),
-    end:warrantyBlankText(warrantyExpireText(ship, warranty))
+    end:warrantyBlankText(warrantyExpireText(ship, warranty)),
+    cocqSlip:inbound||slip,
+    cocqOut:ship||null
   };
+}
+function warrantyCocqCellHtml(row){
+  const slips=[];
+  if(row&&row.cocqSlip) slips.push(row.cocqSlip);
+  if(row&&row.cocqOut&&(!row.cocqSlip||String(row.cocqOut.id)!==String(row.cocqSlip.id))) slips.push(row.cocqOut);
+  const bits=[];
+  slips.forEach(slip=>{
+    const files=typeof cocqFilesList==='function'?cocqFilesList(slip):[];
+    files.forEach(f=>{
+      bits.push(`<div class="cocq-name">${esc(f.name)}</div><div class="cocq-acts"><button type="button" class="cocq-btn" data-wh-cocq="${esc(String(slip.id))}" data-cocq-fid="${esc(f.id)}">Tải về</button></div>`);
+    });
+    const note=String(slip&&slip.cocq||'').trim();
+    if(note&&!files.length) bits.push(`<div class="mono cocq-note">${esc(note)}</div>`);
+  });
+  return bits.length?bits.join(''):'<span style="color:var(--muted)">—</span>';
 }
 function warrantySerialRows(q){
   const key=warrantySerialKey(q);
@@ -16064,7 +16163,7 @@ function pageWarranty(){
   const q=String(whQ||'').trim();
   const rows=q?warrantySerialRows(q):[];
   const body=!q
-    ?'<tr><td colspan="9" class="empty">Nhập số series để tra cứu.</td></tr>'
+    ?'<tr><td colspan="10" class="empty">Nhập số series để tra cứu.</td></tr>'
     :(rows.length?rows.map(r=>`<tr>
       <td class="mono">${esc(r.date)}</td>
       <td class="wh-name">${esc(r.name)}</td>
@@ -16075,13 +16174,14 @@ function pageWarranty(){
       <td class="wh-mid wh-ncc">${esc(r.supplier)}</td>
       <td class="wh-mid">${esc(r.warranty)}</td>
       <td class="mono wh-mid">${esc(r.end)}</td>
-    </tr>`).join(''):'<tr><td colspan="9" class="empty">Không thấy số series này.</td></tr>');
+      <td class="wh-mid">${warrantyCocqCellHtml(r)}</td>
+    </tr>`).join(''):'<tr><td colspan="10" class="empty">Không thấy số series này.</td></tr>');
   return `<div class="page-head"><div class="page-title">Tra cứu bảo hành</div></div>
   <div class="page-sub" style="margin:-8px 0 16px">Nhập số series trên phiếu nhập hoặc phiếu xuất.</div>
   <div class="search">${I.search}<input class="inp" id="whQ" placeholder="Số series" value="${esc(whQ)}" autocomplete="off"></div>
   <div class="tbl-card"><div class="tbl-wrap"><table class="wh-tbl">
-    <colgroup><col class="wh-c-date"><col class="wh-c-name"><col class="wh-c-series"><col class="wh-c-unit"><col class="wh-c-out"><col class="wh-c-kh"><col class="wh-c-ncc"><col class="wh-c-bh"><col class="wh-c-end"></colgroup>
-    <thead><tr><th>Ngày nhập</th><th>Sản phẩm</th><th>Số series</th><th class="wh-mid">Đơn vị</th><th class="wh-mid">Ngày xuất</th><th class="wh-mid">Tên KH</th><th class="wh-mid">Nhà CC</th><th class="wh-mid">Bảo hành</th><th class="wh-mid">Ngày hết hạn</th></tr></thead>
+    <colgroup><col class="wh-c-date"><col class="wh-c-name"><col class="wh-c-series"><col class="wh-c-unit"><col class="wh-c-out"><col class="wh-c-kh"><col class="wh-c-ncc"><col class="wh-c-bh"><col class="wh-c-end"><col class="wh-c-cocq"></colgroup>
+    <thead><tr><th>Ngày nhập</th><th>Sản phẩm</th><th>Số series</th><th class="wh-mid">Đơn vị</th><th class="wh-mid">Ngày xuất</th><th class="wh-mid">Tên KH</th><th class="wh-mid">Nhà CC</th><th class="wh-mid">Bảo hành</th><th class="wh-mid">Ngày hết hạn</th><th class="wh-mid">COCQ</th></tr></thead>
     <tbody>${body}</tbody>
   </table></div></div>`;
 }
@@ -16089,6 +16189,15 @@ function bindWarranty(){
   const el=$('#whQ');
   if(!el) return;
   el.oninput=e=>{ whQ=e.target.value; renderPage(); const n=$('#whQ'); if(n){ n.focus(); const v=n.value; n.setSelectionRange(v.length,v.length); } };
+  $('#main').querySelectorAll('[data-wh-cocq]').forEach(b=>b.onclick=async()=>{
+    await hydrateTransCocqFromIdb();
+    const slip=(DB.trans||[]).find(t=>t&&String(t.id)===String(b.dataset.whCocq));
+    if(!slip) return;
+    const files=cocqFilesList(slip);
+    const fid=String(b.dataset.cocqFid||'');
+    const file=files.find(f=>String(f.id)===fid)||files[0];
+    if(file) downloadCocqFile(file);
+  });
 }
 
 /* ---------------- NHÀ CUNG CẤP ---------------- */
