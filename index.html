@@ -3807,6 +3807,8 @@ function cloneDBForLocalStorage(aggressive){
       }):rows;
     }else if(k==='settings'){
       data[k]=slimSettingsForLocal(DB.settings, !!aggressive);
+    }else if(k==='trans'){
+      data[k]=(DB.trans||[]).map(t=>slimTransCocqForLocal(t));
     }else data[k]=DB[k];
   });
   return data;
@@ -3857,6 +3859,7 @@ function loadDB(){
   }catch(e){console.warn('loadDB',e);return false;}
 }
 loadDB();
+hydrateTransCocqFromIdb().catch(()=>{});
 if(!Array.isArray(DB.crm)) DB.crm=[];
 if(!Array.isArray(DB.attendance)) DB.attendance=[];
 try{ attArchiveLocalPhotos(); }catch(e){}
@@ -5051,6 +5054,7 @@ async function pullDBFromSupabaseNow(){
     const localUsersBefore=(DB.users||[]).slice();
     const remoteAttRaw=bundle.settings&&bundle.settings.data?bundle.settings.data._attendance:null;
     const brandN=applyDBPayload(sbBundleToPayload(bundle))||0;
+    try{ await hydrateTransCocqFromIdb(); }catch(e){}
     try{ crmApplyOverridesToDB(); }catch(e){}
     try{ crmApplySurveyMetaToDB(); }catch(e){}
     try{ crmApplyQuoteMetaToDB(); }catch(e){}
@@ -5230,7 +5234,15 @@ async function pushDBToSupabase(){
       if(s.stt!=null && s.lock!=null && String(s.unit||'').indexOf('#tk|')===0) unit=stockSheetPack(s.stt, s.lock, s.hive, s.binh, s.viet);
       return {id:Number(s.id),category:s.cat||'',name:s.name||null,qty:Number(s.qty)||0,min_qty:Number(s.min)||0,unit:unit||null,updated_at:now};
     });
+    try{ await hydrateTransCocqFromIdb(); }catch(e){}
     const transSent=(DB.trans||[]).filter(t=>t&&t.id!=null&&syncRowChanged('trans', t.id, t));
+    for(let ci=0;ci<transSent.length;ci++){
+      const files=await embedTransCocqForPush(transSent[ci]);
+      if(files.length){
+        transSent[ci].cocqFiles=files;
+        transSent[ci].cocqFile=files[0];
+      }
+    }
     const transRows=transSent.map(t=>{
       const data={...t};
       delete data.id;delete data.code;delete data.kind;delete data.cat;delete data.pid;delete data.name;
@@ -5396,7 +5408,15 @@ async function pushDBToSupabase(){
       ok.stock=true;
     }catch(e){ failStep('stock', e); }
     try{
-      await sbUpsertThenPrune('stock_transactions',transRows,'id',{noPrune:true});
+      try{
+        await sbUpsertThenPrune('stock_transactions',transRows,'id',{noPrune:true});
+      }catch(transErr){
+        const msg=String((transErr&&(transErr.message||transErr.details||transErr.code))||transErr||'');
+        if(/413|520|57014|timeout|too large|payload|entity/i.test(msg)){
+          toast('Không đồng bộ được file COCQ. Máy chủ nhận khoảng 20 MB mỗi lần gửi; file lớn hơn có thể bị từ chối.','bad');
+        }
+        throw transErr;
+      }
       for(let ti=0;ti<transTombs.length;ti+=80){
         const part=transTombs.slice(ti,ti+80);
         const {error:tDelErr}=await sb.from('stock_transactions').delete().in('id',part);
@@ -14206,8 +14226,7 @@ function pageStock(){
     {k:'binh',t:'Bình Định'},
     {k:'viet',t:'SolarViet'}
   ];
-  return `<div class="page-head"><div class="page-title">Quản lý Tồn kho</div>
-    ${canMut?`<button class="btn btn-primary" id="stkAdd">${I.plus} Thêm sản phẩm vào kho</button>`:''}</div>
+  return `<div class="page-head"><div class="page-title">Quản lý Tồn kho</div></div>
   <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(240px,1fr));margin-bottom:20px">
     <div class="stat"><div class="lbl">Tổng sản phẩm</div><div class="val mono t-blue" data-stk-total="${qy.rows.length}">${qy.rows.length}</div></div>
     <div class="stat"><div class="lbl">Danh mục</div><div class="val mono t-blue">${cats}</div></div>
@@ -14608,8 +14627,120 @@ function inboundUnitText(t){
   const p=catList(t.cat).find(x=>String(x.id)===String(t.pid));
   return p&&p.unit?String(p.unit):'—';
 }
-const COCQ_MAX_BYTES=2*1024*1024;
+const COCQ_MAX_FILES=5;
 const COCQ_ACCEPT='.pdf,.png,.jpg,.jpeg,.gif,.webp,.bmp,.heic,.heif,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,application/pdf,image/*';
+const COCQ_IDB_NAME='qts_cocq_v1';
+const COCQ_IDB_STORE='files';
+function cocqIdbKey(transId, fileId){ return String(transId)+'::'+String(fileId); }
+function cocqIdbOpen(){
+  return new Promise((resolve,reject)=>{
+    const req=indexedDB.open(COCQ_IDB_NAME,1);
+    req.onupgradeneeded=()=>{
+      const db=req.result;
+      if(!db.objectStoreNames.contains(COCQ_IDB_STORE)) db.createObjectStore(COCQ_IDB_STORE);
+    };
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error);
+  });
+}
+async function cocqIdbPut(transId, file){
+  if(transId==null||!file||!file.id||!file.dataUrl) return;
+  const db=await cocqIdbOpen();
+  await new Promise((resolve,reject)=>{
+    const tx=db.transaction(COCQ_IDB_STORE,'readwrite');
+    tx.objectStore(COCQ_IDB_STORE).put({name:file.name,type:file.type,dataUrl:file.dataUrl,size:file.size||0}, cocqIdbKey(transId, file.id));
+    tx.oncomplete=()=>resolve();
+    tx.onerror=()=>reject(tx.error);
+  });
+  db.close();
+}
+async function cocqIdbGet(transId, fileId){
+  const db=await cocqIdbOpen();
+  const row=await new Promise((resolve,reject)=>{
+    const tx=db.transaction(COCQ_IDB_STORE,'readonly');
+    const req=tx.objectStore(COCQ_IDB_STORE).get(cocqIdbKey(transId, fileId));
+    req.onsuccess=()=>resolve(req.result||null);
+    req.onerror=()=>reject(req.error);
+  });
+  db.close();
+  return row;
+}
+function cocqFileId(file, idx){
+  if(file&&file.id) return String(file.id);
+  return 'f'+(idx||0)+'-'+String(file&&file.name||'cocq');
+}
+function cocqNormalizeFile(file, idx){
+  if(!file||typeof file!=='object') return null;
+  const name=String(file.name||'').trim();
+  if(!name) return null;
+  return {
+    id:cocqFileId(file, idx),
+    name,
+    type:String(file.type||'application/octet-stream'),
+    size:Number(file.size)||0,
+    dataUrl:String(file.dataUrl||'')
+  };
+}
+function cocqFilesList(t){
+  const out=[];
+  const seen=new Set();
+  const add=file=>{
+    const f=cocqNormalizeFile(file, out.length);
+    if(!f||seen.has(f.id)) return;
+    seen.add(f.id);
+    out.push(f);
+  };
+  if(t&&Array.isArray(t.cocqFiles)) t.cocqFiles.forEach(add);
+  if(t&&t.cocqFile) add(t.cocqFile);
+  return out.slice(0, COCQ_MAX_FILES);
+}
+function slimTransCocqForLocal(t){
+  if(!t) return t;
+  const files=cocqFilesList(t);
+  if(!files.length) return t;
+  files.forEach(f=>{ if(f.dataUrl&&f.dataUrl.indexOf('data:')===0) cocqIdbPut(t.id, f).catch(()=>{}); });
+  const copy=Object.assign({}, t);
+  copy.cocqFiles=files.map(f=>({id:f.id,name:f.name,type:f.type,size:f.size||0,dataUrl:''}));
+  if(copy.cocqFile) copy.cocqFile={id:files[0].id,name:files[0].name,type:files[0].type,size:files[0].size||0};
+  return copy;
+}
+async function hydrateTransCocqFromIdb(){
+  const rows=DB.trans||[];
+  for(let i=0;i<rows.length;i++){
+    const t=rows[i];
+    if(!t) continue;
+    const files=cocqFilesList(t);
+    if(!files.length) continue;
+    let changed=false;
+    for(let j=0;j<files.length;j++){
+      const f=files[j];
+      if(f.dataUrl&&f.dataUrl.indexOf('data:')===0){
+        cocqIdbPut(t.id, f).catch(()=>{});
+        continue;
+      }
+      try{
+        const saved=await cocqIdbGet(t.id, f.id);
+        if(saved&&saved.dataUrl){ f.dataUrl=saved.dataUrl; changed=true; }
+      }catch(e){}
+    }
+    if(changed){
+      t.cocqFiles=files;
+      t.cocqFile=files[0];
+    }
+  }
+}
+async function embedTransCocqForPush(t){
+  const files=cocqFilesList(t);
+  for(let i=0;i<files.length;i++){
+    const f=files[i];
+    if(f.dataUrl&&f.dataUrl.indexOf('data:')===0) continue;
+    try{
+      const saved=await cocqIdbGet(t.id, f.id);
+      if(saved&&saved.dataUrl) f.dataUrl=saved.dataUrl;
+    }catch(e){}
+  }
+  return files;
+}
 function cocqFileAllowed(file){
   const n=String(file&&file.name||'').toLowerCase();
   const t=String(file&&file.type||'').toLowerCase();
@@ -14620,19 +14751,13 @@ function cocqFileAllowed(file){
   return false;
 }
 function cocqFileMeta(t){
-  const f=t&&t.cocqFile;
-  if(!f||typeof f!=='object') return null;
-  const name=String(f.name||'').trim();
-  const dataUrl=String(f.dataUrl||'');
-  if(!name||dataUrl.indexOf('data:')!==0) return null;
-  return {name, type:String(f.type||'application/octet-stream'), dataUrl};
+  const files=cocqFilesList(t);
+  const f=files.find(x=>x.dataUrl&&x.dataUrl.indexOf('data:')===0)||null;
+  if(!f) return null;
+  return {id:f.id, name:f.name, type:f.type, dataUrl:f.dataUrl, size:f.size||0};
 }
 async function readCocqUpload(file){
   if(!file) return null;
-  if(file.size>COCQ_MAX_BYTES){
-    toast('File COCQ lớn hơn 2 MB. Hãy chọn file nhỏ hơn.','bad');
-    return null;
-  }
   if(!cocqFileAllowed(file)){
     toast('Chỉ nhận PDF, ảnh hoặc file Word, Excel, PowerPoint.','bad');
     return null;
@@ -14642,7 +14767,7 @@ async function readCocqUpload(file){
     toast('Không đọc được file COCQ','bad');
     return null;
   }
-  return {name:file.name||'cocq', type:file.type||'application/octet-stream', dataUrl};
+  return {id:'f'+Date.now()+'-'+Math.random().toString(36).slice(2,7), name:file.name||'cocq', type:file.type||'application/octet-stream', size:file.size||0, dataUrl};
 }
 function cocqDataUrlToBlob(meta){
   const url=String(meta&&meta.dataUrl||'');
@@ -14675,19 +14800,29 @@ function downloadCocqFile(meta){
   a.remove();
   setTimeout(()=>URL.revokeObjectURL(url), 2500);
 }
-function cocqCellHtml(t){
-  const f=cocqFileMeta(t);
+function cocqCellHtml(t, opt){
+  opt=opt||{};
+  const files=cocqFilesList(t);
   const note=t&&String(t.cocq||'').trim();
   const noteHtml=note?`<div class="mono cocq-note">${esc(note)}</div>`:'';
   const id=esc(String(t&&t.id!=null?t.id:''));
-  const input=`<label class="cocq-btn">Tải lên<input type="file" class="cocq-file" data-cocq-up="${id}" accept="${COCQ_ACCEPT}" aria-label="Tải file COCQ"></label>`;
-  if(!f) return `<td class="cocq-cell in-mid">${noteHtml}<div class="cocq-acts">${input}</div></td>`;
-  return `<td class="cocq-cell in-mid">${noteHtml}<div class="cocq-name">${esc(f.name)}</div><div class="cocq-acts"><button type="button" class="cocq-btn" data-cocq-dl="${id}">Tải về</button>${input}<button type="button" class="cocq-btn" data-cocq-rm="${id}">Xóa</button></div></td>`;
+  const canAdd=!opt.readOnly && files.length<COCQ_MAX_FILES;
+  const input=canAdd?`<label class="cocq-btn">Tải lên<input type="file" class="cocq-file" data-cocq-up="${id}" accept="${COCQ_ACCEPT}" multiple aria-label="Tải file COCQ"></label>`:'';
+  const list=files.map(f=>`<div class="cocq-name">${esc(f.name)}</div><div class="cocq-acts"><button type="button" class="cocq-btn" data-cocq-dl="${id}" data-cocq-fid="${esc(f.id)}">Tải về</button>${opt.readOnly?'':`<button type="button" class="cocq-btn" data-cocq-rm="${id}" data-cocq-fid="${esc(f.id)}">Xóa</button>`}</div>`).join('');
+  if(!files.length) return `<td class="cocq-cell in-mid">${noteHtml}<div class="cocq-acts">${input||'<span style="color:var(--muted)">—</span>'}</div></td>`;
+  return `<td class="cocq-cell in-mid">${noteHtml}${list}<div class="cocq-acts">${input}</div></td>`;
 }
-function saveTransCocqFile(t, meta){
+function saveTransCocqFiles(t, files){
   if(!t) return;
-  if(meta) t.cocqFile=meta;
-  else delete t.cocqFile;
+  const next=(files||[]).slice(0, COCQ_MAX_FILES);
+  if(next.length){
+    t.cocqFiles=next;
+    t.cocqFile=next[0];
+    next.forEach(f=>cocqIdbPut(t.id, f).catch(()=>{}));
+  }else{
+    delete t.cocqFiles;
+    delete t.cocqFile;
+  }
   saveDB();
   renderPage();
 }
@@ -14725,18 +14860,26 @@ function pageTrans(){
       <option value="on" ${trF.st==='on'?'selected':''}>Hoạt động</option><option value="off" ${trF.st==='off'?'selected':''}>Đã hủy</option></select>
   </div>
   <div class="tbl-card"><div class="tbl-wrap${kind==='in'?' in-slip':''}"><table class="in-tbl${kind==='in'?' in-tbl-in':''}">
-    <colgroup><col class="in-c-date"><col class="in-c-name"><col class="in-c-series"><col class="in-c-unit"><col class="in-c-qty"><col class="in-c-party">${outBh?'<col class="in-c-bh">':''}<col class="in-c-cocq"></colgroup>
-    <thead><tr><th>Ngày tháng năm</th><th>Sản phẩm</th><th>${outBh?'Số series':'Số Series'}</th><th class="in-tight in-mid">Đơn vị</th><th class="num in-tight in-mid">Số lượng</th><th class="in-tight in-mid">${partyHead}</th>${outBh?'<th class="in-tight in-mid">Bảo hành</th>':''}<th class="in-mid">COCQ</th></tr></thead>
-    <tbody>${rows.length?rows.map(t=>`<tr>
+    <colgroup><col class="in-c-date"><col class="in-c-name"><col class="in-c-series"><col class="in-c-unit"><col class="in-c-qty"><col class="in-c-party">${kind==='out'?'<col class="in-c-kh">':''}<col class="in-c-bh"><col class="in-c-cocq"></colgroup>
+    <thead><tr><th>Ngày tháng năm</th><th>Sản phẩm</th><th>${outBh?'Số series':'Số Series'}</th><th class="in-tight in-mid">Đơn vị</th><th class="num in-tight in-mid">Số lượng</th><th class="in-tight in-mid">Nhà CC</th>${kind==='out'?'<th class="in-tight in-mid">KH</th>':''}<th class="in-tight in-mid">Bảo hành (tháng)</th><th class="in-mid">COCQ</th></tr></thead>
+    <tbody>${rows.length?rows.map(t=>{
+      const src=kind==='out'?outboundInboundSource(t):t;
+      const supplier=kind==='out'?outboundSupplierText(t):String(t.party||'');
+      const buyer=kind==='out'?outboundBuyerText(t):'';
+      const unit=kind==='out'?(inboundUnitText(t)!=='—'?inboundUnitText(t):inboundUnitText(src||t)):inboundUnitText(t);
+      const series=t.series||(src&&src.series)||'';
+      return `<tr>
       <td class="mono">${esc(inboundDateText(t.date))}${outBh?`<div style="margin-top:6px"><button type="button" class="cocq-btn" data-xk-pdf="${esc(String(t.id))}">Phiếu PDF</button></div>`:''}${canPost?`<div style="margin-top:6px"><button type="button" class="cocq-btn" data-tr-del="${esc(String(t.id))}">Xóa</button></div>`:''}</td>
       <td class="in-name"><div>${esc(strip(t.name))}</div><div style="color:var(--muted);font-size:12.5px">${CAT[t.cat]||''}</div></td>
-      <td class="mono in-series">${t.series?esc(t.series):'<span style="color:var(--muted)">—</span>'}</td>
-      <td class="in-tight in-mid">${esc(inboundUnitText(t))}</td>
+      <td class="mono in-series">${series?esc(series):'<span style="color:var(--muted)">—</span>'}</td>
+      <td class="in-tight in-mid">${esc(unit)}</td>
       <td class="num mono in-tight in-mid" style="font-weight:700">${t.qty}</td>
-      <td class="in-tight in-mid"><div>${esc(t.party)}</div>${t.partyPhone?`<div class="mono" style="color:var(--muted);font-size:12.5px">${esc(t.partyPhone)}</div>`:''}${t.partyAddr?`<div style="color:var(--muted);font-size:12.5px">${esc(t.partyAddr)}</div>`:''}</td>
-      ${outBh?`<td class="in-tight in-mid">${esc(outboundListBh(t))}</td>`:''}
-      ${cocqCellHtml(t)}
-    </tr>`).join(''):`<tr><td colspan="${outBh?8:7}" class="empty">${emptyMsg}</td></tr>`}</tbody>
+      <td class="in-tight in-mid"><div>${esc(supplier||'—')}</div>${kind!=='out'&&t.partyPhone?`<div class="mono" style="color:var(--muted);font-size:12.5px">${esc(t.partyPhone)}</div>`:''}${kind!=='out'&&t.partyAddr?`<div style="color:var(--muted);font-size:12.5px">${esc(t.partyAddr)}</div>`:''}</td>
+      ${kind==='out'?`<td class="in-tight in-mid"><div>${esc(buyer||'—')}</div>${t.partyPhone?`<div class="mono" style="color:var(--muted);font-size:12.5px">${esc(t.partyPhone)}</div>`:''}${t.partyAddr?`<div style="color:var(--muted);font-size:12.5px">${esc(t.partyAddr)}</div>`:''}</td>`:''}
+      <td class="in-tight in-mid">${esc(warehouseBhText(kind==='out'?(t.bhMonths!=null&&t.bhMonths!==''?t:(src||t)):t))}</td>
+      ${cocqCellHtml(cocqFilesList(t).length?t:(src||t), {readOnly:kind==='out'})}
+    </tr>`;
+    }).join(''):`<tr><td colspan="${kind==='out'?9:8}" class="empty">${emptyMsg}</td></tr>`}</tbody>
   </table></div></div>`;
 }
 function stockRowLinked(t){
@@ -14929,25 +15072,37 @@ function bindTrans(){
   });
   $('#main').querySelectorAll('[data-cocq-up]').forEach(inp=>{
     inp.onchange=async()=>{
-      const f=inp.files&&inp.files[0];
+      const picked=[...(inp.files||[])];
       inp.value='';
-      if(!f) return;
+      if(!picked.length) return;
       const t=DB.trans.find(x=>x&&String(x.id)===String(inp.dataset.cocqUp));
-      if(!t) return;
-      const meta=await readCocqUpload(f);
-      if(!meta) return;
-      saveTransCocqFile(t, meta);
+      if(!t||t.kind==='out') return;
+      const files=cocqFilesList(t);
+      for(let i=0;i<picked.length;i++){
+        if(files.length>=COCQ_MAX_FILES){ toast('Mỗi phiếu nhập chỉ lưu tối đa 5 file COCQ','bad'); break; }
+        const meta=await readCocqUpload(picked[i]);
+        if(meta) files.push(meta);
+      }
+      saveTransCocqFiles(t, files);
       toast('Đã lưu file COCQ','ok');
     };
   });
-  $('#main').querySelectorAll('[data-cocq-dl]').forEach(b=>b.onclick=()=>{
+  $('#main').querySelectorAll('[data-cocq-dl]').forEach(b=>b.onclick=async()=>{
     const t=DB.trans.find(x=>x&&String(x.id)===String(b.dataset.cocqDl));
-    if(t) downloadCocqFile(t.cocqFile);
+    if(!t) return;
+    await hydrateTransCocqFromIdb();
+    const src=cocqFilesList(t).length?t:(outboundInboundSource(t)||t);
+    const files=cocqFilesList(src);
+    const fid=String(b.dataset.cocqFid||'');
+    const file=files.find(f=>String(f.id)===fid)||files[0];
+    if(file) downloadCocqFile(file);
   });
   $('#main').querySelectorAll('[data-cocq-rm]').forEach(b=>b.onclick=()=>{
     const t=DB.trans.find(x=>x&&String(x.id)===String(b.dataset.cocqRm));
-    if(!t||!t.cocqFile) return;
-    saveTransCocqFile(t, null);
+    if(!t||t.kind==='out') return;
+    const fid=String(b.dataset.cocqFid||'');
+    const next=cocqFilesList(t).filter(f=>String(f.id)!==fid);
+    saveTransCocqFiles(t, next);
     toast('Đã xóa file COCQ','ok');
   });
 }
@@ -14967,7 +15122,7 @@ function stockDisplayUnit(s){
   const u=s&&String(s.unit||'').trim();
   if(u&&u.indexOf('#tk|')!==0) return u;
   if(!s||!s.cat) return '';
-  const p=catList(s.cat).find(x=>String(x.id)===String(s.id));
+  const p=catalogProductForStock(s);
   return p&&p.unit?String(p.unit):'';
 }
 function outboundStockQty(s, slip){
@@ -15028,11 +15183,85 @@ function outboundWarrantyMonths(t){
   return months>0?String(months):'';
 }
 function outboundListBh(t){
+  return warehouseBhText(t);
+}
+function warehouseBhText(t){
   if(t&&t.bhMonths!=null&&t.bhMonths!==''){
     const n=Math.max(0, Math.round(Number(t.bhMonths)||0));
     return n?n+' tháng':'trống';
   }
-  return warrantyBlankText(warrantyCatalogYears(t));
+  const src=t&&t.kind==='out'?outboundInboundSource(t):null;
+  if(src&&src.bhMonths!=null&&src.bhMonths!==''){
+    const n=Math.max(0, Math.round(Number(src.bhMonths)||0));
+    if(n) return n+' tháng';
+  }
+  const months=catalogBhMonthsFor(t);
+  return months?months+' tháng':'trống';
+}
+function warehouseCatalogProduct(cat, name){
+  const exact=catalogProductByName(cat, name);
+  if(exact&&exact.p) return exact.p;
+  const raw=stockNameKey(name);
+  const brand=(raw.match(/[a-zA-Z]+/)||[])[0]||'';
+  const num=(raw.match(/(\d+(?:[.,]\d+)?)/)||[])[1];
+  if(!brand||!num) return null;
+  const token=String(num).replace(',', '.');
+  const re=new RegExp('(?:^|[^0-9])'+token.replace('.', '\\.')+'(?:\\s*kw|[^0-9]|$)','i');
+  const cats=[];
+  if(cat) cats.push(cat);
+  Object.keys(CAT).forEach(k=>{ if(k!=='service'&&cats.indexOf(k)<0) cats.push(k); });
+  for(let i=0;i<cats.length;i++){
+    const hits=catList(cats[i]).filter(p=>p&&stockNameKey(p.name).indexOf(brand.toLowerCase())>=0&&re.test(stockNameKey(p.name)));
+    if(hits.length) return hits[0];
+  }
+  return null;
+}
+function catalogProductForStock(s){
+  if(!s) return null;
+  if(s.cat&&s.id!=null){
+    const byId=catList(s.cat).find(x=>x&&String(x.id)===String(s.id));
+    if(byId) return byId;
+  }
+  return warrantyCatalogProduct({cat:s.cat, pid:s.id, name:s.name})||warehouseCatalogProduct(s.cat, s.name);
+}
+function catalogBhMonthsFor(t){
+  const p=t?catalogProductForStock({cat:t.cat,id:t.pid,name:t.name}):null;
+  if(!p||p.bh==null||p.bh==='') return '';
+  const years=warrantyTermYears({cat:p.cat|| (t&&t.cat), pid:p.id, name:p.name});
+  if(!(years>0)) return '';
+  return String(Math.round(years*12));
+}
+function inboundMatchesProduct(row, product){
+  if(!row||row.kind!=='in'||row.active===false||!product) return false;
+  if(product.cat&&row.cat&&product.cat!==row.cat) return false;
+  if(product.id!=null&&(String(row.pid)===String(product.id)||String(row.stockId)===String(product.id))) return true;
+  return stockNameKey(row.name)===stockNameKey(product.name);
+}
+function latestInboundForProduct(product){
+  const rows=(DB.trans||[]).filter(t=>inboundMatchesProduct(t, product));
+  rows.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||((Number(b.id)||0)-(Number(a.id)||0)));
+  return rows[0]||null;
+}
+function outboundInboundSource(t){
+  if(!t) return null;
+  if(t.inboundId!=null){
+    const hit=(DB.trans||[]).find(x=>x&&x.kind==='in'&&String(x.id)===String(t.inboundId));
+    if(hit) return hit;
+  }
+  return latestInboundForProduct({cat:t.cat, id:t.stockId||t.pid, name:t.name});
+}
+function outboundSupplierText(t){
+  const own=String(t&&t.supplier||'').trim();
+  if(own) return own;
+  const src=outboundInboundSource(t);
+  const party=String(src&&src.party||'').trim();
+  if(party&&party!=='Không chọn') return party;
+  return '';
+}
+function outboundBuyerText(t){
+  const name=String(t&&t.party||'').trim();
+  if(!name||name==='Khách lẻ') return name==='Khách lẻ'?'Khách lẻ':'';
+  return name;
 }
 function buildOutboundSlipHtml(t){
   const E=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -15291,6 +15520,8 @@ function transModalOut(t){
       const pr=edit&&t&&t.price!=null?t.price:0;
       const now=new Date();
       const base=savedRef||t||{};
+      const inbound=latestInboundForProduct(s);
+      const inboundFiles=inbound?cocqFilesList(inbound):[];
       const obj={
         id:base.id!=null?base.id:null,
         date:base.date||now.toISOString().slice(0,16),
@@ -15301,10 +15532,13 @@ function transModalOut(t){
         pid:s.id,
         name:s.name,
         qty,series,unit,
-        cocq:base.cocq||'',
+        cocq:base.cocq||((latestInboundForProduct(s)||{}).cocq)||'',
         bhMonths,
         price:pr,
         party:cusName||'Khách lẻ',
+        supplier:outboundSupplierText({kind:'out', cat:s.cat, pid:s.id, stockId:s.id, name:s.name, supplier:base.supplier}),
+        inboundId:(inbound&&inbound.id)||base.inboundId||null,
+        cocqFiles:inboundFiles.length?inboundFiles:(base.cocqFiles||undefined),
         partyPhone:phone,
         partyAddr:addr,
         showCus:show,
@@ -15372,7 +15606,12 @@ function transModalOut(t){
       }}});
     const stockMonths=s=>{
       if(!s) return '';
-      const p=catList(s.cat).find(x=>x&&String(x.id)===String(s.id));
+      const inbound=latestInboundForProduct(s);
+      if(inbound&&inbound.bhMonths!=null&&inbound.bhMonths!==''){
+        const saved=Math.max(0, Math.round(Number(inbound.bhMonths)||0));
+        if(saved) return groupAmountInput(saved,{decimal:false});
+      }
+      const p=catalogProductForStock(s);
       if(!p||p.bh==null||p.bh==='') return '';
       const n=Number(p.bh);
       if(!Number.isFinite(n)||n<=0) return '';
@@ -15404,9 +15643,13 @@ function transModalOut(t){
       }
       const s=DB.stock.find(x=>x.id==+$('#tProd').value);
       if(s){
-        const u=stockDisplayUnit(s);
+        const inbound=latestInboundForProduct(s);
+        const p=catalogProductForStock(s);
+        const u=stockDisplayUnit(s)||(inbound&&inbound.unit)||(p&&p.unit)||'';
         const unitEl=$('#tUnit');
         if(u&&unitEl&&!String(unitEl.value||'').trim()) unitEl.value=u;
+        const seriesEl=$('#tSeries');
+        if(seriesEl&&!String(seriesEl.value||'').trim()&&inbound&&inbound.series) seriesEl.value=inbound.series;
         applyOutBh(s, false);
       }
       sum();
@@ -15421,9 +15664,13 @@ function transModalOut(t){
     $('#tProd').onchange=()=>{
       const s=DB.stock.find(x=>x.id==+$('#tProd').value);
       if(s){
-        const u=stockDisplayUnit(s);
+        const inbound=latestInboundForProduct(s);
+        const p=catalogProductForStock(s);
+        const u=stockDisplayUnit(s)||(inbound&&inbound.unit)||(p&&p.unit)||'';
         const unitEl=$('#tUnit');
         if(u&&unitEl) unitEl.value=u;
+        const seriesEl=$('#tSeries');
+        if(seriesEl&&inbound&&inbound.series) seriesEl.value=inbound.series;
         applyOutBh(s, true);
       }
       sum();
@@ -15458,16 +15705,20 @@ function transModal(t){
       <div class="field"><label>Số Series</label><input class="inp" id="tSeries" placeholder="Số series của lô hàng" value="${esc(t&&t.series||'')}"></div>
       <div class="field"><label>Đơn vị</label><input class="inp" id="tUnit" placeholder="Tấm, Bộ..." value="${esc(t&&t.unit||'')}"></div>
       <div class="field"><label>Bảo Hành (tháng)</label><input class="inp mono" id="tBh" type="text" inputmode="numeric" autocomplete="off" data-amt="int" placeholder="Số tháng" value="${esc(bhShown)}"></div>
-      <div class="field"><label>File COCQ</label>
+      <div class="field"><label>File COCQ (tối đa 5 file)</label>
         <div class="cocq-form">
-          <div class="cocq-name" id="tCocqName">${esc((t&&t.cocqFile&&t.cocqFile.name)||'Chưa có file')}</div>
-          <label class="cocq-btn">Tải lên<input type="file" id="tCocqFile" class="cocq-file" accept="${COCQ_ACCEPT}" aria-label="Tải file COCQ"></label>
-          <button type="button" class="cocq-btn" id="tCocqClear" ${(t&&t.cocqFile)?'':'hidden'}>Xóa</button>
+          <div class="cocq-name" id="tCocqName">${esc(cocqFilesList(t).map(f=>f.name).join(', ')||'Chưa có file')}</div>
+          <label class="cocq-btn">Tải lên<input type="file" id="tCocqFile" class="cocq-file" accept="${COCQ_ACCEPT}" multiple aria-label="Tải file COCQ"></label>
+          <button type="button" class="cocq-btn" id="tCocqClear" ${cocqFilesList(t).length?'':'hidden'}>Xóa</button>
         </div></div>
       <div class="field"><label>Số lượng</label><input class="inp mono" id="tQty" type="text" inputmode="numeric" autocomplete="off" data-amt="int" value="${esc(groupAmountInput(t?t.qty:1,{decimal:false}))}"></div>
       <div class="field"><label>Nhà cung cấp</label>
         <div class="party-add"><select class="sel" id="tParty">${partyOpts}</select>
-          <button type="button" class="btn btn-ghost" id="tPartyAdd">Thêm</button></div></div>`,
+          <button type="button" class="btn btn-ghost" id="tPartyAdd">Thêm</button></div>
+        <div class="party-add" id="tPartyNewWrap" hidden style="margin-top:8px">
+          <input class="inp" id="tPartyNew" placeholder="Tên nhà cung cấp mới">
+          <button type="button" class="btn btn-ghost" id="tPartySave">Lưu</button>
+        </div></div>`,
       kind==='in'?'Xác nhận nhập kho':'Xác nhận xuất kho',async()=>{
         await cocqRead;
         const addingNew=!!($('#tNewProdField')&&!$('#tNewProdField').hidden);
@@ -15502,8 +15753,14 @@ function transModal(t){
         if(custom) obj.stockId=null;
         if(!edit) obj.warehouse=inWh==='bd'?'bd':'hcm';
         if(cocqTouched){
-          if(cocqNext) obj.cocqFile=cocqNext;
-          else delete obj.cocqFile;
+          if(cocqNext&&cocqNext.length){
+            obj.cocqFiles=cocqNext.slice(0, COCQ_MAX_FILES);
+            obj.cocqFile=obj.cocqFiles[0];
+            obj.cocqFiles.forEach(f=>cocqIdbPut(obj.id, f).catch(()=>{}));
+          }else{
+            delete obj.cocqFiles;
+            delete obj.cocqFile;
+          }
         }
         if(!edit)DB.trans.unshift(obj);
         applyStock(obj,1);
@@ -15577,42 +15834,55 @@ function transModal(t){
     const seriesEl=$('#tSeries'), qtyEl=$('#tQty');
     if(seriesEl&&qtyEl) seriesEl.addEventListener('input', ()=>applySeriesQty(seriesEl, qtyEl));
     const partyAdd=$('#tPartyAdd');
-    if(partyAdd) partyAdd.onclick=()=>{
-      const name=window.prompt('Tên nhà cung cấp');
-      if(name==null) return;
-      const s=String(name).trim();
-      if(!s){ toast('Nhập tên nhà cung cấp','bad'); return; }
-      rememberInboundSupplier(s);
+    const partyWrap=$('#tPartyNewWrap');
+    const partyNew=$('#tPartyNew');
+    const partySave=$('#tPartySave');
+    const selectSupplier=name=>{
       const sel=$('#tParty');
       if(!sel) return;
-      sel.innerHTML=inboundSupplierNames().map(n=>`<option value="${esc(n)}" ${n.toLowerCase()===s.toLowerCase()?'selected':''}>${esc(n)}</option>`).join('');
+      const s=String(name||'').trim();
+      sel.innerHTML=inboundSupplierOptions(s).map(n=>`<option value="${esc(n)}" ${n.toLowerCase()===s.toLowerCase()?'selected':''}>${esc(n)}</option>`).join('');
+      sel.value=s;
+    };
+    if(partyAdd) partyAdd.onclick=()=>{
+      if(partyWrap) partyWrap.hidden=false;
+      if(partyNew){ partyNew.value=''; partyNew.focus(); }
+    };
+    if(partySave) partySave.onclick=()=>{
+      const s=String(partyNew&&partyNew.value||'').trim();
+      if(!s){ toast('Nhập tên nhà cung cấp','bad'); return; }
+      rememberInboundSupplier(s);
+      selectSupplier(s);
+      if(partyWrap) partyWrap.hidden=true;
       toast('Đã thêm nhà cung cấp','ok');
     };
-    let cocqNext=t&&cocqFileMeta(t)?cocqFileMeta(t):null;
+    let cocqNext=cocqFilesList(t);
     let cocqTouched=false;
     let cocqRead=Promise.resolve();
     const cocqName=$('#tCocqName');
     const cocqClear=$('#tCocqClear');
     const paintCocq=()=>{
-      if(cocqName) cocqName.textContent=cocqNext&&cocqNext.name?cocqNext.name:'Chưa có file';
-      if(cocqClear) cocqClear.hidden=!cocqNext;
+      if(cocqName) cocqName.textContent=cocqNext.length?cocqNext.map(f=>f.name).join(', '):'Chưa có file';
+      if(cocqClear) cocqClear.hidden=!cocqNext.length;
     };
     const cocqInp=$('#tCocqFile');
     if(cocqInp) cocqInp.onchange=()=>{
-      const f=cocqInp.files&&cocqInp.files[0];
+      const picked=[...(cocqInp.files||[])];
       cocqInp.value='';
-      if(!f) return;
+      if(!picked.length) return;
       const job=(async()=>{
-        const meta=await readCocqUpload(f);
-        if(!meta) return;
-        cocqNext=meta;
+        for(let i=0;i<picked.length;i++){
+          if(cocqNext.length>=COCQ_MAX_FILES){ toast('Mỗi phiếu nhập chỉ lưu tối đa 5 file COCQ','bad'); break; }
+          const meta=await readCocqUpload(picked[i]);
+          if(meta) cocqNext.push(meta);
+        }
         cocqTouched=true;
         paintCocq();
       })();
       cocqRead=cocqRead.then(()=>job,()=>job);
     };
     if(cocqClear) cocqClear.onclick=()=>{
-      cocqNext=null;
+      cocqNext=[];
       cocqTouched=true;
       paintCocq();
     };
