@@ -6162,7 +6162,8 @@ async function syncErpInBackground(r){
       if(ngocN>0) usersOnlyPush=false;
     }
     if(ordAdded>0) toast('Đã nhập '+ordAdded+' đơn hàng từ Excel','ok');
-    if(!uiBusyEditing()) refreshCurrentPage();
+    const modal=document.getElementById('overlay');
+    if(!(modal&&modal.classList.contains('show')) && !document.getElementById('pdfOverlay')) refreshCurrentPage();
     paintSyncPill('ok');
     startLiveSync();
     scheduleSheetBackup();
