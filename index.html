@@ -5242,6 +5242,17 @@ async function pushDBToSupabase(){
         transSent[ci].cocqFiles=files;
         transSent[ci].cocqFile=files[0];
       }
+      const missing=(transSent[ci].cocqFiles||[]).some(f=>f&&f.name&&!(f.dataUrl&&String(f.dataUrl).indexOf('data:')===0));
+      if(missing){
+        try{
+          const {data:remote}=await sb.from('stock_transactions').select('data').eq('id', Number(transSent[ci].id)).maybeSingle();
+          const remoteFiles=remote&&remote.data?(remote.data.cocqFiles|| (remote.data.cocqFile?[remote.data.cocqFile]:[])):[];
+          if(remoteFiles.length){
+            transSent[ci].cocqFiles=remoteFiles;
+            transSent[ci].cocqFile=remoteFiles[0];
+          }
+        }catch(e){}
+      }
     }
     const transRows=transSent.map(t=>{
       const data={...t};
@@ -6280,6 +6291,7 @@ async function syncErpInBackground(r){
     }
     const kpiN=applySalesKpiFromRevenue();
     if(kpiN>0){
+      if(_syncBase) _syncBase.settings='';
       _saveDB();
       needPush=true;
       usersOnlyPush=false;
@@ -14658,7 +14670,7 @@ async function importTransFromExcelFile(file){
         }
       }
       const obj={
-        id:++DB.seq.t,
+        id:nextTransId(),
         date:dateStr,
         active:true,
         code:(r.kind==='in'?'NK-':'XK-')+stamp+'-'+String(DB.seq.t).padStart(3,'0'),
@@ -14991,6 +15003,13 @@ function stockFindByName(name, cat){
     if(!first) first=s;
   }
   return first;
+}
+function nextTransId(){
+  let max=Number(DB.seq&&DB.seq.t)||0;
+  (DB.trans||[]).forEach(t=>{ const n=Number(t&&t.id)||0; if(n>max) max=n; });
+  if(!DB.seq) DB.seq={q:0,t:0,u:0,p:0};
+  DB.seq.t=max+1;
+  return DB.seq.t;
 }
 function nextInboundStockId(){
   const used=new Set();
@@ -15645,7 +15664,7 @@ function transModalOut(t){
         saveDB(); renderPage();
         return savedRef;
       }
-      obj.id=++DB.seq.t;
+      obj.id=nextTransId();
       if(!obj.date) obj.date=now.toISOString().slice(0,16);
       obj.active=true;
       obj.code='XK-'+`${now.getFullYear()}${p2(now.getMonth()+1)}${p2(now.getDate())}-`+String(DB.seq.t).padStart(3,'0');
@@ -15831,7 +15850,7 @@ function transModal(t){
         if(qty<1){toast('Số lượng phải từ 1 trở lên','bad');return false;}
         if(edit)applyStock(t,-1);
         const now=new Date(),p2=n=>String(n).padStart(2,'0');
-        const obj=edit?t:{id:++DB.seq.t,date:now.toISOString().slice(0,16),active:true,
+        const obj=edit?t:{id:nextTransId(),date:now.toISOString().slice(0,16),active:true,
           code:'NK-'+`${now.getFullYear()}${p2(now.getMonth()+1)}${p2(now.getDate())}-`+String(DB.seq.t).padStart(3,'0')};
         Object.assign(obj,{kind:'in',cat:c,pid:custom?null:p.id,name:p.name,qty,series,unit,cocq,bhMonths,price:pr,party:party||'Không chọn',
           partyPhone:obj.partyPhone||'',ref:edit?(t.ref||''):'',note:edit?(t.note||''):''});
@@ -16189,6 +16208,13 @@ function bindWarranty(){
   const el=$('#whQ');
   if(!el) return;
   el.oninput=e=>{ whQ=e.target.value; renderPage(); const n=$('#whQ'); if(n){ n.focus(); const v=n.value; n.setSelectionRange(v.length,v.length); } };
+  if(!bindWarranty.hydrated){
+    bindWarranty.hydrated=true;
+    hydrateTransCocqFromIdb().then(()=>{
+      bindWarranty.hydrated=false;
+      if(ROUTE==='warranty' && String(whQ||'').trim()) renderPage();
+    }).catch(()=>{ bindWarranty.hydrated=false; });
+  }
   $('#main').querySelectorAll('[data-wh-cocq]').forEach(b=>b.onclick=async()=>{
     await hydrateTransCocqFromIdb();
     const slip=(DB.trans||[]).find(t=>t&&String(t.id)===String(b.dataset.whCocq));
