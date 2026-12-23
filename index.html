@@ -9817,23 +9817,25 @@ function applySalesKpiFromRevenue(){
     const key=orderKpiStorageKey(u.name)||orderStaffNameKey(u.name);
     if(!key||seen.has(key)) return;
     seen.add(key);
-    ['2026-10','2026-11'].forEach(ym=>{
-      const want=orderKpiSalesForUserMonth(u, ym);
-      const cur=orderKpiTarget(u.name, ym);
-      if(Math.round(+cur||0)!==want){
-        orderKpiSetMonth(u.name, ym, want);
+    const sep=Math.max(0, Math.round(+orderKpiTarget(u.name, '2026-09', key)||0));
+    const vinh=orderStaffNameKey(u.name)==='trần vinh' || /trần\s*vinh/i.test(String(u.name||''));
+    ['2026-10','2026-11','2026-12'].forEach(ym=>{
+      if(vinh && ym==='2026-12') return;
+      const cur=orderKpiTarget(u.name, ym, key);
+      if(Math.round(+cur||0)!==sep){
+        orderKpiSetMonth(u.name, ym, sep);
         changed++;
       }
     });
-    if(orderStaffNameKey(u.name)==='trần vinh' || /trần\s*vinh/i.test(String(u.name||''))){
-      const cur=orderKpiTarget(u.name, '2026-12');
+    if(vinh){
+      const cur=orderKpiTarget(u.name, '2026-12', key);
       if(Math.round(+cur||0)!==300000000){
         orderKpiSetMonth(u.name, '2026-12', 300000000);
         changed++;
       }
     }
   });
-  DB.settings.orderKpiSalesMatch='2026-10-11-from-sales';
+  DB.settings.orderKpiSalesMatch='2026-09-copy-to-10-11-12';
   return changed;
 }
 function ensureOrderKpiThanh950(){
