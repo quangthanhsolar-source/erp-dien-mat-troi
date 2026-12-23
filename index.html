@@ -5595,6 +5595,42 @@ let _sbPushAgain=false;
 let _pullAfterPush=false;
 let _dbRev=0;
 let _saveNotify=false;
+let _serverSavePending=false;
+let _serverSaveIssued=false;
+let _serverSaveRetryTimer=null;
+let _userEditUntil=0;
+function noteUserEdit(){ _userEditUntil=Date.now()+20000; }
+['pointerdown','keydown','change'].forEach(ev=>document.addEventListener(ev, noteUserEdit, true));
+function blockIfServerSavePending(){
+  if(!_serverSavePending) return false;
+  toast('Thay đổi trước đó chưa đưa lên máy chủ, vui lòng đợi','bad',4000);
+  return true;
+}
+function beginServerSaveWait(){
+  _serverSavePending=true;
+  _serverSaveIssued=false;
+}
+function cancelServerSaveWaitIfIdle(){
+  if(_serverSavePending && !_serverSaveIssued) _serverSavePending=false;
+}
+function markServerSaveIssued(){
+  if(_serverSavePending) _serverSaveIssued=true;
+}
+function finishServerSaveOk(){
+  if(!_serverSavePending) return;
+  _serverSavePending=false;
+  _serverSaveIssued=false;
+  if(_serverSaveRetryTimer){ clearTimeout(_serverSaveRetryTimer); _serverSaveRetryTimer=null; }
+  toast('Đã đưa lên máy chủ','ok',2200);
+}
+function keepServerSaveWaiting(){
+  if(!_serverSavePending) return;
+  if(_serverSaveRetryTimer) return;
+  _serverSaveRetryTimer=setTimeout(()=>{
+    _serverSaveRetryTimer=null;
+    if(_serverSavePending && SB_READY && SB_USER) schedulePushDB(true);
+  }, 1500);
+}
 let _lastPushErr=null;
 let _saveFailToastedAt=0;
 let _localSyncStamp='';
@@ -5701,9 +5737,7 @@ let _crmSaveShown=false;
 function markCrmSaveVisible(){
   if(!_saveNotify||_crmSaveShown) return;
   _crmSaveShown=true;
-  _saveNotify=false;
   paintSyncPill('ok');
-  toast('Đã lưu lên máy chủ','ok',1200);
 }
 function notifyPeersSaved(){
   try{
@@ -5766,14 +5800,16 @@ function enqueuePushDB(){
         try{ notifyPeersSaved(); }catch(e){}
         if(!_crmSaveShown && userSave){
           paintSyncPill('ok');
-          if(_saveNotify){
-            _saveNotify=false;
-            toast('Đã lưu lên máy chủ','ok',1200);
-          }
+          _saveNotify=false;
         }
+        if(_serverSavePending && _serverSaveIssued && !isDBDirty()) finishServerSaveOk();
+        else if(_serverSavePending && _serverSaveIssued) keepServerSaveWaiting();
       }else if(userSave&&!_crmSaveShown&&(_saveNotify||isDBDirty())){
         paintSyncPill('bad');
         toastSaveFailed(_lastPushErr);
+        keepServerSaveWaiting();
+      }else if(_serverSavePending && _serverSaveIssued){
+        keepServerSaveWaiting();
       }
       return ok;
     }finally{
@@ -6073,14 +6109,30 @@ function refreshCurrentPage(){
   renderPage();
 }
 saveDB=function(){
+  const userSave=Date.now()<_userEditUntil || _serverSavePending;
+  if(userSave && !_serverSavePending) beginServerSaveWait();
   markDBDirty();
   _dbRev++;
   _saveNotify=true;
+  if(userSave) markServerSaveIssued();
   scheduleSheetBackup();
   flushLocalDB();
   if(SB_READY&&SB_USER) schedulePushDB(true);
   else showSupabaseGate('fail');
 };
+document.addEventListener('click',e=>{
+  if(!_serverSavePending) return;
+  const btn=e.target&&e.target.closest?e.target.closest('button'):null;
+  if(!btn) return;
+  const id=btn.id||'';
+  const label=String(btn.textContent||'').replace(/\s+/g,' ').trim();
+  const saving=id==='mOk'||id==='kpiSave'||/^Lưu/.test(label)||/^Xác nhận/.test(label);
+  if(!saving) return;
+  if(id==='mOk'||id==='kpiSave') return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  toast('Thay đổi trước đó chưa đưa lên máy chủ, vui lòng đợi','bad',4000);
+}, true);
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='hidden'){
     flushLocalDB();
@@ -10556,6 +10608,7 @@ function finishOrderCellEdit(td, code, field, ok){
   }
 }
 function commitOrderCellEdit(td, code, field, el){
+  if(blockIfServerSavePending()) return;
   const q=orderQuoteByCode(code);
   if(!q) return finishOrderCellEdit(td, code, field, false);
   if(!canEditOrder(q)) return finishOrderCellEdit(td, code, field, false);
@@ -11427,7 +11480,9 @@ function bindQuoteList(){
   };
   const kpiSave=$('#kpiSave');
   if(kpiSave) kpiSave.onclick=()=>{
+    if(blockIfServerSavePending()) return;
     if(!isAdmin()){ toast('Chỉ Admin được chỉnh KPI','bad'); return; }
+    beginServerSaveWait();
     const ym=orderKpiEditYm();
     const inputs=[...$('#main').querySelectorAll('[data-kpiname]')];
     if(!inputs.length){ toast('Chưa có nhân viên để lưu KPI','bad'); return; }
@@ -11454,6 +11509,13 @@ function bindQuoteList(){
     toast('Đã lưu KPI tháng '+Number(ym.m)+'/'+ym.y,'ok');
     renderPage();
   };
+  if(kpiSave){
+    const prevKpiSave=kpiSave.onclick;
+    kpiSave.onclick=()=>{
+      prevKpiSave();
+      if(_serverSavePending && !_serverSaveIssued) cancelServerSaveWaitIfIdle();
+    };
+  }
   const kpiAddBtn=$('#kpiAddBtn');
   if(kpiAddBtn) kpiAddBtn.onclick=()=>{
     if(!isAdmin()){ toast('Chỉ Admin được thêm NV KPI','bad'); return; }
@@ -13203,6 +13265,7 @@ function finishCrmCellEdit(td, id, field){
   if(r) td.innerHTML=crmCellHtml(r, field);
 }
 function commitCrmCellEdit(td, id, field, el){
+  if(blockIfServerSavePending()) return;
   const r=(DB.crm||[]).find(x=>String(x.id)===String(id));
   if(!r) return finishCrmCellEdit(td, id, field);
   if(!canEditCrmRow(r)) return finishCrmCellEdit(td, id, field);
@@ -13566,13 +13629,19 @@ function openModal(title,body,okText,onOk,opt){
     };
   }
   $('#mOk').onclick=async ()=>{
+    if(blockIfServerSavePending()) return;
+    beginServerSaveWait();
     try{
       const r=onOk&&onOk();
       if(r&&typeof r.then==='function'){
         const ok=await r;
-        if(ok!==false) closeModal();
-      }else if(r!==false) closeModal();
+        if(ok===false) cancelServerSaveWaitIfIdle();
+        else if(ok!==false) closeModal();
+      }else if(r===false){
+        cancelServerSaveWaitIfIdle();
+      }else closeModal();
     }catch(err){
+      cancelServerSaveWaitIfIdle();
       console.warn('modalOk',err);
       toast('Không lưu được: '+(err&&err.message?err.message:err),'bad');
     }
@@ -16495,6 +16564,7 @@ async function pushUsersToSupabase(onlyUsers, opt){
   }
 }
 function saveUsersDB(opts){
+  if(!_serverSavePending) beginServerSaveWait();
   opts=opts||{};
   bumpUserSeq();
   pruneTombstonedUsersLocal();
@@ -16509,11 +16579,19 @@ function saveUsersDB(opts){
   }
   const users=Array.isArray(opts.users)?opts.users:null;
   const touchSettings=opts.settings!==false;
+  markServerSaveIssued();
   pushUsersToSupabase(users,{skipHeavy:true,touchSettings}).then(ok=>{
-    if(ok) clearDBDirty();
+    if(ok){
+      clearDBDirty();
+      finishServerSaveOk();
+      try{ notifyPeersSaved(); }catch(e){}
+    }else{
+      keepServerSaveWaiting();
+    }
   }).catch(e=>{
     console.warn('pushUsers',e);
     toast('Không đồng bộ người dùng lên Supabase: '+(e.message||e),'bad');
+    keepServerSaveWaiting();
   });
   return true;
 }
@@ -16724,6 +16802,7 @@ function startUserCellEdit(td){
   };
   const commit=()=>{
     if(closed) return;
+    if(blockIfServerSavePending()) return;
     const v=String(editor.value||'').trim();
     if(field==='name'){
       if(!v){ toast('Nhập họ và tên','bad'); editor.focus(); return; }
