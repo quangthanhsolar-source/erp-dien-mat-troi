@@ -6097,11 +6097,7 @@ async function syncErpInBackground(r){
       setTimeout(()=>{ syncErpInBackground(r); }, 2500);
       return;
     }
-    if(isDBDirty()&&_syncBase){
-      try{ await sb.auth.refreshSession(); }catch(e){}
-      const pushed=await flushPushDB();
-      if(!pushed) setTimeout(()=>{ softCloudSync('quiet-retry'); }, 2500);
-    }
+    // Kéo bản máy chủ trước để màn hình đủ dữ liệu. Phần máy này chưa gửi sẽ đẩy sau, không chặn lần kéo.
     {
     const ok=await pullDBFromSupabase();
     if(!ok){
@@ -6170,7 +6166,7 @@ async function syncErpInBackground(r){
     if(usersOnlyPush){
       markDBDirty();
       pushUsersToSupabase().then(uok=>{ if(uok) clearDBDirty(); }).catch(()=>{});
-    }else if(needPush){
+    }else if(needPush || isDBDirty()){
       markDBDirty();
       flushPushDB().catch(()=>{});
     }
