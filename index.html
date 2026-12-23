@@ -4901,7 +4901,14 @@ function mergeUnsyncedLocal(snap, prevBase){
   return {n,keys};
 }
 _syncBase=loadSyncBase();
+let _pullDbBusy=null;
 async function pullDBFromSupabase(){
+  if(!sb||!SB_USER)return false;
+  if(_pullDbBusy) return _pullDbBusy;
+  _pullDbBusy=pullDBFromSupabaseNow().finally(()=>{ _pullDbBusy=null; });
+  return _pullDbBusy;
+}
+async function pullDBFromSupabaseNow(){
   if(!sb||!SB_USER)return false;
   try{
     const [
@@ -5497,7 +5504,7 @@ function showSupabaseGate(state){
     title.innerHTML='<span class="ok">Đã kết nối Supabase</span>';
     text.textContent='Dữ liệu đã đồng bộ. Có thể làm việc. Mỗi lần lưu sẽ được đẩy lên Supabase ngay.';
     _sbGateReady=true;
-    setTimeout(()=>{ if(_sbGateReady) gate.classList.remove('on'); }, 1400);
+    gate.classList.remove('on');
     return;
   }
   _sbGateReady=false;
@@ -6075,8 +6082,15 @@ async function enterApp(u, opt){
   let r=opt.route||routeFromUrl()||'';
   if(!r||!routeAllowed(r)) r=defaultRouteForRole();
   if(SB_READY&&SB_USER){
-    startLiveSync();
-    // Có thay đổi chưa đẩy lên cloud → PUSH TRƯỚC; nếu push lỗi thì KHÔNG pull (tránh đè mất bản mới)
+    // Vào màn hình ngay bằng dữ liệu máy đang có. Kéo bản mới và đẩy phần chưa lưu chạy sau, không bắt nhân viên chờ.
+    const hasLocal=((DB.quotes||[]).length+(DB.crm||[]).length)>0;
+    if(hasLocal){
+      $('#app').style.display='block';
+      go(r,{replace:true});
+      showSupabaseGate('ok');
+      const pill=document.getElementById('syncPill');
+      if(pill){ pill.className='sync-pill on wait'; pill.textContent='Đang tải dữ liệu mới'; }
+    }
     if(isDBDirty()&&_syncBase){
       try{ await sb.auth.refreshSession(); }catch(e){}
       const pushed=await flushPushDB();
@@ -6085,6 +6099,7 @@ async function enterApp(u, opt){
     {
     const ok=await pullDBFromSupabase();
     if(!ok){
+      $('#app').style.display='none';
       showSupabaseGate('fail');
       return;
     }
@@ -6139,21 +6154,21 @@ async function enterApp(u, opt){
       needPush=true;
       if(ngocN>0) usersOnlyPush=false;
     }
-    if(usersOnlyPush){
-      markDBDirty();
-      const uok=await pushUsersToSupabase();
-      if(uok) clearDBDirty();
-    }else if(needPush){
-      markDBDirty();
-      await flushPushDB();
-    }
-    _localSyncStamp=await fetchErpSyncStamp();
     if(ordAdded>0) toast('Đã nhập '+ordAdded+' đơn hàng từ Excel','ok');
     $('#app').style.display='block';
     go(r,{replace:true});
     showSupabaseGate('ok');
-    paintSyncPill('idle');
+    paintSyncPill('ok');
+    startLiveSync();
     scheduleSheetBackup();
+    if(usersOnlyPush){
+      markDBDirty();
+      pushUsersToSupabase().then(uok=>{ if(uok) clearDBDirty(); }).catch(()=>{});
+    }else if(needPush){
+      markDBDirty();
+      flushPushDB().catch(()=>{});
+    }
+    fetchErpSyncStamp().then(stamp=>{ if(stamp) _localSyncStamp=stamp; }).catch(()=>{});
     }
   }else{
     showSupabaseGate('fail');
@@ -6165,10 +6180,10 @@ function renderLogin(){
   const remembered=esc(loadRememberEmail());
   $('#login').innerHTML=`
   <div class="login-bg" aria-hidden="true">
-    <video class="login-bg-vid login-bg-mobile" autoplay muted loop playsinline preload="auto" poster="">
+    <video class="login-bg-vid login-bg-mobile" autoplay muted loop playsinline preload="metadata" poster="">
       <source src="assets/videos/login-mobile.mp4?v=2" type="video/mp4">
     </video>
-    <video class="login-bg-vid login-bg-desktop" autoplay muted loop playsinline preload="auto" poster="">
+    <video class="login-bg-vid login-bg-desktop" autoplay muted loop playsinline preload="metadata" poster="">
       <source src="assets/videos/login-desktop.mp4?v=2" type="video/mp4">
     </video>
     <div class="login-bg-scrim"></div>
