@@ -4973,23 +4973,58 @@ async function pullDBFromSupabase(){
   _pullDbBusy=pullDBFromSupabaseNow().finally(()=>{ _pullDbBusy=null; });
   return _pullDbBusy;
 }
+function earlyShowPulledSlice(partial){
+  // Hiện CRM, đơn hàng, thiết bị ngay khi phần đó về. Không lưu, không đẩy cloud, không xóa dòng local.
+  try{
+    const payload=sbBundleToPayload(partial||{});
+    const slim={};
+    if(partial&&Array.isArray(partial.crm)&&partial.crm.length) slim.crm=payload.crm;
+    if(partial&&Array.isArray(partial.quotes)&&partial.quotes.length) slim.quotes=payload.quotes;
+    if(partial&&Array.isArray(partial.products)&&partial.products.length){
+      SB_PRODUCT_KEYS.forEach(k=>{ slim[k]=payload[k]||[]; });
+    }
+    if(!Object.keys(slim).length) return;
+    applyDBPayload(slim);
+    if(slim.crm){
+      try{ crmApplyRegionsToDB(); }catch(e){}
+    }
+    if(slim.products){
+      try{ applyCatalogProductImgs(); applyPimgToDB(); }catch(e){}
+    }
+    const modal=document.getElementById('overlay');
+    if(!(modal&&modal.classList.contains('show')) && !document.getElementById('pdfOverlay') && !uiBusyEditing()) refreshCurrentPage();
+  }catch(e){ console.warn('early pull', e); }
+}
 async function pullDBFromSupabaseNow(){
   if(!sb||!SB_USER)return false;
   try{
+    const snapAtStart=takeSyncSnapshot();
+    const productsP=sbSelectAll('products','id,category,code,name,brand,unit,cost,ctv,floor_price,retail,warranty_years,watt,attrs,updated_at').then(r=>{
+      if(r&&!r.error&&(r.data||[]).length) earlyShowPulledSlice({products:r.data});
+      return r;
+    });
+    const quotesP=sbSelectAll('quotes','*').then(r=>{
+      if(r&&!r.error&&(r.data||[]).length) earlyShowPulledSlice({quotes:r.data});
+      return r;
+    });
+    const crmP=sbSelectAll('crm_leads','*').then(r=>{
+      if(r&&!r.error&&(r.data||[]).length) earlyShowPulledSlice({crm:r.data});
+      return r;
+    });
     const [
       products,customers,suppliers,quotes,stock,trans,users,settings,seq,crm
     ]=await Promise.all([
       // Bỏ attrs.img nặng — ảnh lấy từ PIMG local (nhanh hơn khi 5 người cùng pull)
-      sbSelectAll('products','id,category,code,name,brand,unit,cost,ctv,floor_price,retail,warranty_years,watt,attrs,updated_at'),
+      productsP,
       sbSelectAll('customers','*'),
       sbSelectAll('suppliers','*'),
-      sbSelectAll('quotes','*'),
+      quotesP,
       sbSelectAll('stock_items','*'),
       sbSelectAll('stock_transactions','*'),
       sbSelectAll('app_users','*'),
       sb.from('erp_settings').select('*').eq('id','main').maybeSingle(),
       sb.from('erp_seq').select('*').eq('id','main').maybeSingle(),
-      sbSelectAll('crm_leads','*')
+      crmP
     ]);
     const firstErr=[products,customers,suppliers,quotes,stock,trans,users,settings,seq,crm].find(r=>r.error);
     if(firstErr&&firstErr.error){
@@ -5011,7 +5046,8 @@ async function pullDBFromSupabaseNow(){
     };
     if(!sbHasRemoteErpData(bundle))return false;
     const prevBase=_syncBase;
-    const snap=takeSyncSnapshot();
+    const snap=snapAtStart;
+    const snapNow=takeSyncSnapshot();
     const localUsersBefore=(DB.users||[]).slice();
     const remoteAttRaw=bundle.settings&&bundle.settings.data?bundle.settings.data._attendance:null;
     const brandN=applyDBPayload(sbBundleToPayload(bundle))||0;
@@ -5048,6 +5084,11 @@ async function pullDBFromSupabaseNow(){
       bumpUserSeq();
     }
     const pending=mergeUnsyncedLocal(snap, prevBase);
+    const pendingNow=mergeUnsyncedLocal(snapNow, prevBase);
+    pending.n+=pendingNow.n;
+    Object.keys(pendingNow.keys||{}).forEach(bucket=>{
+      pending.keys[bucket]=(pending.keys[bucket]||[]).concat(pendingNow.keys[bucket]||[]);
+    });
     const stockSheetN=applyStockSheetOnce();
     applyAssetSheetOnce();
     const userSeedN=applyUserAccountSeedOnce();
