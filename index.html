@@ -6073,23 +6073,29 @@ async function enterApp(u, opt){
   window._warnedLocalOnly=false;
   bindSupabaseGateRetry();
   $('#login').style.display='none';
-  $('#app').style.display='none';
-  showSupabaseGate('connecting');
-  if(!SB_READY||!SB_USER||!(await pingSupabase())){
-    showSupabaseGate('fail');
-    return;
-  }
   let r=opt.route||routeFromUrl()||'';
   if(!r||!routeAllowed(r)) r=defaultRouteForRole();
+  // Vào thao tác ngay. Đồng bộ Supabase chạy nền, không bắt cả nhóm chờ nhau.
+  $('#app').style.display='block';
+  go(r,{replace:true});
+  const pill=document.getElementById('syncPill');
+  if(pill){ pill.className='sync-pill on wait'; pill.textContent='Đang đồng bộ Supabase'; }
   if(SB_READY&&SB_USER){
-    // Vào màn hình ngay bằng dữ liệu máy đang có. Kéo bản mới và đẩy phần chưa lưu chạy sau, không bắt nhân viên chờ.
-    const hasLocal=((DB.quotes||[]).length+(DB.crm||[]).length)>0;
-    if(hasLocal){
-      $('#app').style.display='block';
-      go(r,{replace:true});
-      showSupabaseGate('ok');
+    syncErpInBackground(r);
+    return;
+  }
+  showSupabaseGate('fail');
+}
+let _bgSyncRunning=false;
+async function syncErpInBackground(r){
+  if(!SB_READY||!SB_USER||!ME||_bgSyncRunning) return;
+  _bgSyncRunning=true;
+  try{
+    if(!(await pingSupabase())){
       const pill=document.getElementById('syncPill');
-      if(pill){ pill.className='sync-pill on wait'; pill.textContent='Đang tải dữ liệu mới'; }
+      if(pill){ pill.className='sync-pill on bad'; pill.textContent='Chưa đồng bộ Supabase'; }
+      setTimeout(()=>{ syncErpInBackground(r); }, 2500);
+      return;
     }
     if(isDBDirty()&&_syncBase){
       try{ await sb.auth.refreshSession(); }catch(e){}
@@ -6099,8 +6105,9 @@ async function enterApp(u, opt){
     {
     const ok=await pullDBFromSupabase();
     if(!ok){
-      $('#app').style.display='none';
-      showSupabaseGate('fail');
+      const pill=document.getElementById('syncPill');
+      if(pill){ pill.className='sync-pill on bad'; pill.textContent='Chưa đồng bộ Supabase'; }
+      setTimeout(()=>{ syncErpInBackground(r); }, 2500);
       return;
     }
     const restored=mergeSeedCatalog();
@@ -6155,9 +6162,7 @@ async function enterApp(u, opt){
       if(ngocN>0) usersOnlyPush=false;
     }
     if(ordAdded>0) toast('Đã nhập '+ordAdded+' đơn hàng từ Excel','ok');
-    $('#app').style.display='block';
-    go(r,{replace:true});
-    showSupabaseGate('ok');
+    if(!uiBusyEditing()) refreshCurrentPage();
     paintSyncPill('ok');
     startLiveSync();
     scheduleSheetBackup();
@@ -6170,9 +6175,11 @@ async function enterApp(u, opt){
     }
     fetchErpSyncStamp().then(stamp=>{ if(stamp) _localSyncStamp=stamp; }).catch(()=>{});
     }
-  }else{
-    showSupabaseGate('fail');
-    return;
+  }catch(e){
+    console.warn('syncErpInBackground', e);
+    setTimeout(()=>{ syncErpInBackground(r); }, 2500);
+  }finally{
+    _bgSyncRunning=false;
   }
 }
 
@@ -6265,34 +6272,25 @@ function renderLogin(){
         // Kéo lại hồ sơ user sau khi đã có session (được SELECT app_users)
         if(data?.user){
           SB_USER=data.user;
-          try{
-            const {data:rows}=await sb.from('app_users').select('*').ilike('email',m).limit(1);
-            const row=rows&&rows[0];
-            if(row){
-              local={
-                id:Number(row.id),
-                name:row.name||m,
-                email:row.email||m,
-                phone:row.phone||'',
-                role:row.role||'sales',
-                active:row.active!==false,
-                pass:row.pass||p,
-                avatar:row.avatar||''
-              };
-              const ix=(DB.users||[]).findIndex(x=>String(x.email||'').toLowerCase()===m);
-              if(ix>=0) DB.users[ix]={...DB.users[ix],...local};
-              else DB.users.push(local);
-              try{ if(typeof _saveDB==='function') _saveDB(); }catch(e){}
-            }
-          }catch(e){ console.warn('post-login app_users', e); }
           if(local.active===false){
             try{ await sb.auth.signOut(); }catch(e){}
             $('#lgErr').textContent='Tài khoản đang bị khóa.';
             $('#lgErr').style.display='block';
             return;
           }
-          await sbEnsureProfile(data.user,{name:local.name,role:local.role,phone:local.phone});
           await enterApp(local);
+          sb.from('app_users').select('*').ilike('email',m).limit(1).then(({data:rows})=>{
+            const row=rows&&rows[0];
+            if(!row||!ME) return;
+            if(row.active===false){
+              try{ sb.auth.signOut(); }catch(e){}
+              return;
+            }
+            ME={...ME, id:Number(row.id)||ME.id, name:row.name||ME.name, phone:row.phone||ME.phone, role:effectiveUserRole({...ME, role:row.role||ME.role, name:row.name||ME.name}), avatar:row.avatar||ME.avatar||''};
+            saveAppSession(ME);
+            try{ renderSidebar(); }catch(e){}
+          }).catch(e=>console.warn('post-login app_users', e));
+          sbEnsureProfile(data.user,{name:local.name,role:local.role,phone:local.phone}).catch(()=>{});
           return;
         }
 
