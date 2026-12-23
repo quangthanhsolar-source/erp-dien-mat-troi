@@ -16208,12 +16208,11 @@ function bindWarranty(){
   const el=$('#whQ');
   if(!el) return;
   el.oninput=e=>{ whQ=e.target.value; renderPage(); const n=$('#whQ'); if(n){ n.focus(); const v=n.value; n.setSelectionRange(v.length,v.length); } };
-  if(!bindWarranty.hydrated){
-    bindWarranty.hydrated=true;
+  if(!bindWarranty.hydratedOnce){
+    bindWarranty.hydratedOnce=true;
     hydrateTransCocqFromIdb().then(()=>{
-      bindWarranty.hydrated=false;
       if(ROUTE==='warranty' && String(whQ||'').trim()) renderPage();
-    }).catch(()=>{ bindWarranty.hydrated=false; });
+    }).catch(()=>{});
   }
   $('#main').querySelectorAll('[data-wh-cocq]').forEach(b=>b.onclick=async()=>{
     await hydrateTransCocqFromIdb();
